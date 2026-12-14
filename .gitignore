@@ -1,0 +1,17 @@
+# Compiled binaries & build logs
+*.dll
+*.pdb
+*.exe
+build.log
+
+# Packaged release zips & local staging
+*.zip
+release/
+
+# Local notes & IDE files
+PROGRESS*.md
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
