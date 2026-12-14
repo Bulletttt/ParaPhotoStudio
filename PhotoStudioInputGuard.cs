@@ -45,6 +45,7 @@ namespace ParaPhotoStudio
 
         internal static bool ShouldBlockMouse()
         {
+            if (PhotoStudioPlugin.InPhotoMode && PhotoStudioPlugin.IsCaptureShieldActive) return true;
             return PhotoStudioPlugin.PanelVisible && (UiDrag || GizmoHover || GizmoDrag || PointerOnPanel());
         }
 

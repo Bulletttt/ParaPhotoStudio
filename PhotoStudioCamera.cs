@@ -14,6 +14,7 @@ namespace ParaPhotoStudio
 
         public static float RollDeg = 0f;        // -90° ~ +90°（镜头倾斜 / 荷兰角）
         public static int GuideMode = 0;         // 0 = 关闭, 1 = 三分线, 2 = 9:16 竖屏, 3 = 中心十字
+        public static bool KeepSceneryVisible = false; // 相机模式内禁止建筑、围墙、树木等因镜头拉近而自动淡出消失
 
         public static string LastError = "";
 
@@ -141,6 +142,17 @@ namespace ParaPhotoStudio
         {
             try { PhotoStudioCamera.ApplyToCamera(__instance); }
             catch { }
+        }
+    }
+
+    // 相机模式内开启「防景物消失」时，阻止游戏镜头近距 BoxCast 把路边建筑、围墙、大树淡出隐身；
+    // 退出相机模式或关闭开关后原版淡出系统立即无痕恢复。
+    [HarmonyPatch(typeof(UpdateFreeCameraRaycast), "UpdateCameraObjectHiding")]
+    internal static class PpsKeepSceneryVisiblePatch
+    {
+        private static bool Prefix()
+        {
+            return !(PhotoStudioPlugin.InPhotoMode && PhotoStudioCamera.KeepSceneryVisible);
         }
     }
 }

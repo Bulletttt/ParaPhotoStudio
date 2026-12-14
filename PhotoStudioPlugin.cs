@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace ParaPhotoStudio
 {
-    [BepInPlugin("paralives.photostudio", "ParaPhotoStudio", "1.0.0")]
+    [BepInPlugin("paralives.photostudio", "ParaPhotoStudio", "1.0.1")]
     public class PhotoStudioPlugin : BaseUnityPlugin
     {
         public static PhotoStudioPlugin Instance;
@@ -41,15 +41,34 @@ namespace ParaPhotoStudio
         private ConfigEntry<string> _langCfg;
         private ConfigEntry<bool> _hideOfficialCfg;
         private ConfigEntry<int> _captureScaleCfg;
+        private ConfigEntry<bool> _keepSceneryCfg;
         private static readonly float[] UiScaleSteps = new float[] { 0.90f, 1.00f, 1.15f, 1.30f, 1.45f };
         private float _uiScale = 1.15f;
         private bool _userHidden = false;
         private bool _hideOfficialPanel = false;
         private int _captureScale = 2; // 1 = 原画速拍, 2 = 2x 超清(4K), 3 = 3x 极致(6K)
         private bool _pendingTakePhoto = false;
+        private static float _captureShieldUntil = -100f;
         private static CanvasGroup _officialContentCg = null;
         private static bool _officialCgModified = false;
         private static float _entryTimeOfDay = -1f;
+
+        public static bool IsCaptureShieldActive
+        {
+            get
+            {
+                return PhotoStudioCapture.IsCapturing
+                    || UIPhotoMode.TakingPicture
+                    || (Instance != null && Instance._pendingTakePhoto)
+                    || (Time.unscaledTime < _captureShieldUntil);
+            }
+        }
+
+        internal static void ExtendCaptureShield(float seconds)
+        {
+            float target = Time.unscaledTime + seconds;
+            if (target > _captureShieldUntil) _captureShieldUntil = target;
+        }
 
         private static string T(string key) { return PhotoStudioI18n.T(key); }
         private int _tab = 0; // 0 = 布光, 1 = 镜头, 2 = 调色, 3 = 摆位, 4 = 动作, 5 = 注视, 6 = 预设
@@ -102,6 +121,7 @@ namespace ParaPhotoStudio
             if (Instance != null) Instance._presetNameInput = PhotoStudioPresets.SuggestNextName();
             PhotoStudioLights.ResetSessionDiag();
             PhotoStudioLights.ResetLightAnchor();
+            PhotoStudioRimLight.ResetSessionDiag();
             PhotoStudioMaterials.ResetSessionDiag();
             PhotoStudioPostFX.ResetSessionDiag();
             PhotoStudioLookAt.ResetSessionDiag();
@@ -140,6 +160,7 @@ namespace ParaPhotoStudio
             PhotoStudioExpressions.CleanupAll();
             PhotoStudioCamera.ResetToVanilla();
             PhotoStudioLights.DestroyAllLights();
+            PhotoStudioRimLight.DestroyAll();
             PhotoStudioMaterials.RestoreAll();
             PhotoStudioPostFX.DestroyVolume();
             PhotoStudioLookAt.ClearAllCharacters();
@@ -186,9 +207,11 @@ namespace ParaPhotoStudio
                 _langCfg = Config.Bind("General", "Language", "auto", "UI language: auto / zh / en");
                 _hideOfficialCfg = Config.Bind("General", "HideOfficialPanel", false, "Hide the vanilla right-side Photo Mode panel while keeping ParaPhotoStudio open");
                 _captureScaleCfg = Config.Bind("General", "CaptureScale", 2, "Shutter super-resolution multiplier: 1 (Native), 2 (2x / 4K), 3 (3x / 6K)");
+                _keepSceneryCfg = Config.Bind("General", "KeepSceneryVisible", false, "Prevent buildings, fences, and trees from fading out when the camera moves close in Photo Mode");
                 _uiScale = Mathf.Clamp(_uiScaleCfg.Value, 0.85f, 1.60f);
                 _hideOfficialPanel = _hideOfficialCfg.Value;
                 _captureScale = Mathf.Clamp(_captureScaleCfg.Value, 1, 3);
+                PhotoStudioCamera.KeepSceneryVisible = _keepSceneryCfg.Value;
                 PhotoStudioI18n.Current = PhotoStudioI18n.ParseCode(_langCfg.Value);
             }
             catch { }
@@ -205,7 +228,8 @@ namespace ParaPhotoStudio
                     catch (Exception pe) { LogBoth("Patch skipped (" + t.Name + "): " + pe.Message); }
                 }
                 PhotoStudioInputGuard.InstallInputSystemPatches(_harmony);
-                LogBoth("v1.0.0 loaded (" + PhotoStudioI18n.CurrentCode + "). Auto-opens in Photo Mode (~ / BackQuote to hide/show).");
+                PhotoStudioCapture.InstallPatches(_harmony);
+                LogBoth("v1.0.1 loaded (" + PhotoStudioI18n.CurrentCode + "). Auto-opens in Photo Mode (~ / BackQuote to hide/show).");
             }
             catch (Exception e)
             {
@@ -221,6 +245,7 @@ namespace ParaPhotoStudio
             PhotoStudioExpressions.CleanupAll();
             PhotoStudioCamera.ResetToVanilla();
             PhotoStudioLights.DestroyAllLights();
+            PhotoStudioRimLight.DestroyAll();
             PhotoStudioMaterials.RestoreAll();
             PhotoStudioPostFX.DestroyVolume();
             PhotoStudioLookAt.ClearAllCharacters();
@@ -307,6 +332,7 @@ namespace ParaPhotoStudio
             if (_pendingTakePhoto)
             {
                 _pendingTakePhoto = false;
+                ExtendCaptureShield(0.60f);
                 OfficialUiHidden = true;
                 PanelVisible = false;
                 PanelRect = new Rect(0, 0, 0, 0);
@@ -901,7 +927,7 @@ namespace ParaPhotoStudio
             GUILayout.BeginArea(win);
             GUI.Box(new Rect(1f, 1f, _panelW - 2f, 40f), GUIContent.none, _stHeader);
             GUI.DrawTexture(new Rect(1f, 40f, _panelW - 2f, 1f), _tLine);
-            GUI.Label(new Rect(14f, 0f, _panelW - 142f, 40f), "ParaPhotoStudio  v1.0.0", _sTitle);
+            GUI.Label(new Rect(14f, 0f, _panelW - 142f, 40f), "ParaPhotoStudio  v1.0.1", _sTitle);
             if (GUI.Button(new Rect(_panelW - 124f, 8f, 32f, 24f), PhotoStudioI18n.ToggleButtonLabel, _sBtn))
                 ToggleLanguage();
             string scaleLbl = Mathf.RoundToInt(s * 100f).ToString(CultureInfo.InvariantCulture) + "%";
@@ -1008,6 +1034,7 @@ namespace ParaPhotoStudio
             if (GUILayout.Button(shutterLbl, _sBtnAccent, GUILayout.Height(28f)))
             {
                 GUI.FocusControl(null);
+                ExtendCaptureShield(0.60f);
                 _pendingTakePhoto = true;
             }
             GUILayout.Space(5f);
@@ -1147,7 +1174,7 @@ namespace ParaPhotoStudio
 
             GUILayout.Space(6f);
 
-            // 3 盏灯切换条
+            // 3 盏物理影棚灯 + 永劫同款角色菲涅尔轮廓光（第 4 格）
             string[] slotKeys = new string[] { "slot_key", "slot_rim", "slot_fill" };
             GUILayout.BeginHorizontal();
             for (int i = 0; i < PhotoStudioLights.Slots.Length; i++)
@@ -1157,11 +1184,23 @@ namespace ParaPhotoStudio
                 string lbl = (sl.Enabled ? "● " : "○ ") + slotName;
                 if (GUILayout.Button(lbl, PhotoStudioLights.SelectedSlot == i ? _sBtnAccent : _sBtn, GUILayout.Height(28f)))
                     PhotoStudioLights.SelectedSlot = i;
-                if (i < PhotoStudioLights.Slots.Length - 1) GUILayout.Space(5f);
+                GUILayout.Space(4f);
             }
+            string rimTabLbl = (PhotoStudioRimLight.AnyEnabled ? "● " : "") + T("slot_rim_fresnel");
+            if (GUILayout.Button(rimTabLbl, PhotoStudioLights.SelectedSlot == 3 ? _sBtnAccent : _sBtn, GUILayout.Height(28f)))
+                PhotoStudioLights.SelectedSlot = 3;
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
+
+            if (PhotoStudioLights.SelectedSlot == 3)
+            {
+                DrawRimLightSection();
+                GUILayout.EndVertical();
+                GUILayout.Space(12f);
+                GUILayout.EndHorizontal();
+                return;
+            }
 
             StudioLightSlot cur = PhotoStudioLights.Slots[Mathf.Clamp(PhotoStudioLights.SelectedSlot, 0, PhotoStudioLights.Slots.Length - 1)];
 
@@ -1200,14 +1239,52 @@ namespace ParaPhotoStudio
             DrawSlider("L_ang", T("l_angle"), ref cur.AngleDeg, -180f, 180f, 48f, "°");
             DrawSlider("L_h", cur.LightMode == 3 ? T("l_elev") : T("l_height"), ref cur.HeightOffset, -1.2f, 2.0f, 0.85f, "m");
             if (cur.LightMode != 2 && cur.LightMode != 3)
-                DrawSlider("L_dist", T("l_dist"), ref cur.Distance, 0.3f, 5.0f, 1.35f, "m");
-            DrawSlider("L_int", T("l_int"), ref cur.Intensity, 0f, 15f, 3.0f, "");
+            {
+                DrawSlider("L_dist", T("l_dist"), ref cur.Distance, 0.3f, 8.0f, 1.35f, "m");
+                DrawSlider("L_panx", T("l_panx"), ref cur.PanX, -4.0f, 4.0f, 0f, "m");
+                DrawSlider("L_panz", T("l_panz"), ref cur.PanZ, -4.0f, 4.0f, 0f, "m");
+            }
+            float maxInt = (cur.LightMode == 3) ? 15f : 30f;
+            DrawSlider("L_int", T("l_int"), ref cur.Intensity, 0f, maxInt, 3.0f, "");
             if (cur.LightMode != 2 && cur.LightMode != 3)
-                DrawSlider("L_rng", T("l_range"), ref cur.Range, 1f, 10f, 3.4f, "m");
+                DrawSlider("L_rng", T("l_range"), ref cur.Range, 1f, 16f, 4.5f, "m");
             if (cur.LightMode == 1)
-                DrawSlider("L_spot", T("l_spot"), ref cur.SpotAngle, 18f, 110f, 38f, "°");
+            {
+                DrawSlider("L_spot", T("l_spot"), ref cur.SpotAngle, 6f, 110f, 36f, "°");
+                DrawSlider("L_crisp", T("l_crisp"), ref cur.SpotCrispness, 0.15f, 0.96f, 0.80f, "");
+            }
             if (cur.LightMode == 3 && cur.CastShadows)
                 DrawSlider("L_shd", T("l_shd"), ref cur.ShadowStrength, 0f, 1f, 0.92f, "");
+
+            if (cur.LightMode == 3)
+            {
+                GUILayout.Space(4f);
+                GUILayout.Label(T("gobo_sec"), _sSub);
+                GUILayout.Space(3f);
+                GUILayout.BeginHorizontal();
+                for (int gm = 0; gm < 4; gm++)
+                {
+                    if (GUILayout.Button(T("gobo_" + gm), PhotoStudioLights.GoboMode == gm ? _sBtnAccent : _sBtn, GUILayout.Height(24f)))
+                    {
+                        PhotoStudioLights.GoboMode = gm;
+                        if (gm != 0) cur.CastShadows = true;
+                    }
+                    if (gm < 3) GUILayout.Space(3f);
+                }
+                GUILayout.EndHorizontal();
+
+                if (PhotoStudioLights.GoboMode != 0)
+                {
+                    GUILayout.Space(3f);
+                    DrawSlider("L_gsize", T("gobo_size"), ref PhotoStudioLights.GoboSize, 0.30f, 4.00f, 1.35f, "m");
+                    if (PhotoStudioLights.GoboMode == 2)
+                        DrawSlider("L_gslats", T("gobo_slats"), ref PhotoStudioLights.GoboBlindsCount, 4f, 64f, 12f, "int");
+                    DrawSlider("L_gpanx", T("l_panx"), ref cur.PanX, -4.0f, 4.0f, 0f, "m");
+                    DrawSlider("L_gpany", T("gobo_y"), ref PhotoStudioLights.GoboOffsetY, -2.0f, 2.0f, 0f, "m");
+                    if (PhotoStudioLights.GoboMode != 1)
+                        DrawSlider("L_groll", T("gobo_roll"), ref PhotoStudioLights.GoboRollDeg, -90f, 90f, 0f, "°");
+                }
+            }
 
             GUILayout.Space(4f);
             GUILayout.Label(T("l_color_sec"), _sSub);
@@ -1255,6 +1332,83 @@ namespace ParaPhotoStudio
             GUILayout.EndHorizontal();
         }
 
+        private void DrawRimLightSection()
+        {
+            // 轮廓灯 1 / 轮廓灯 2 切换（支持双色左右撞色轮廓光）
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < PhotoStudioRimLight.Slots.Length; i++)
+            {
+                RimLightSlot rs = PhotoStudioRimLight.Slots[i];
+                string lbl = (rs.Enabled ? "● " : "○ ") + T(i == 0 ? "rim_1" : "rim_2");
+                if (GUILayout.Button(lbl, PhotoStudioRimLight.SelectedRim == i ? _sBtnAccent : _sBtn, GUILayout.Height(26f)))
+                    PhotoStudioRimLight.SelectedRim = i;
+                if (i == 0) GUILayout.Space(5f);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(5f);
+            RimLightSlot cur = PhotoStudioRimLight.Slots[Mathf.Clamp(PhotoStudioRimLight.SelectedRim, 0, PhotoStudioRimLight.Slots.Length - 1)];
+
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(cur.Enabled ? T("rim_on") : T("rim_off"),
+                cur.Enabled ? _sBtnAccent : _sBtn, GUILayout.Height(28f)))
+            {
+                cur.Enabled = !cur.Enabled;
+            }
+            GUILayout.Space(5f);
+            if (GUILayout.Button(PhotoStudioRimLight.ApplyToAllNearby ? T("rim_scope_all") : T("rim_scope_one"),
+                PhotoStudioRimLight.ApplyToAllNearby ? _sBtnSoft : _sBtn, GUILayout.Height(28f)))
+            {
+                PhotoStudioRimLight.ApplyToAllNearby = !PhotoStudioRimLight.ApplyToAllNearby;
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            float defAng = PhotoStudioRimLight.SelectedRim == 0 ? -75f : 82f;
+            float defElev = PhotoStudioRimLight.SelectedRim == 0 ? 28f : 18f;
+            DrawSlider("RIM_ang", T("l_angle"), ref cur.AngleDeg, -180f, 180f, defAng, "°");
+            DrawSlider("RIM_elev", T("rim_elev"), ref cur.ElevationDeg, -75f, 75f, defElev, "°");
+            DrawSlider("RIM_w", T("rim_width"), ref cur.Width, 0.05f, 1.00f, 0.46f, "");
+            DrawSlider("RIM_sh", T("rim_sharp"), ref cur.Sharpness, 0.05f, 0.98f, 0.62f, "");
+            DrawSlider("RIM_cov", T("rim_cov"), ref cur.Coverage, 0.05f, 1.00f, 0.56f, "");
+            DrawSlider("RIM_int", T("rim_int"), ref cur.Intensity, 0f, 6.00f, 1.80f, "");
+
+            GUILayout.Space(4f);
+            GUILayout.Label(T("l_color_sec"), _sSub);
+            GUILayout.Space(4f);
+
+            for (int row = 0; row < 2; row++)
+            {
+                GUILayout.BeginHorizontal();
+                for (int col = 0; col < 3; col++)
+                {
+                    int idx = row * 3 + col;
+                    if (GUILayout.Button(T("cpre_" + idx), _sBtn, GUILayout.Height(24f)))
+                        cur.Color = PhotoStudioLights.ColorPresets[idx];
+                    if (col < 2) GUILayout.Space(4f);
+                }
+                GUILayout.EndHorizontal();
+                if (row == 0) GUILayout.Space(4f);
+            }
+
+            GUILayout.Space(4f);
+            Rect swRect = GUILayoutUtility.GetRect(_panelW - 44f, 14f);
+            Color prevC = GUI.color;
+            GUI.color = cur.Color;
+            GUI.DrawTexture(swRect, _tWhite);
+            GUI.color = prevC;
+
+            float r = cur.Color.r, g = cur.Color.g, b = cur.Color.b;
+            DrawSlider("RIM_r", T("col_r"), ref r, 0f, 1f, 1f, "");
+            DrawSlider("RIM_g", T("col_g"), ref g, 0f, 1f, 0.78f, "");
+            DrawSlider("RIM_b", T("col_b"), ref b, 0f, 1f, 0.42f, "");
+            cur.Color = new Color(r, g, b, 1f);
+
+            GUILayout.Space(6f);
+            if (GUILayout.Button(T("rim_reset"), _sBtn, GUILayout.Height(26f)))
+                PhotoStudioRimLight.ResetDefaults();
+        }
+
         private void DrawCameraTab()
         {
             GUILayout.BeginHorizontal();
@@ -1296,8 +1450,18 @@ namespace ParaPhotoStudio
             GUILayout.EndHorizontal();
 
             GUILayout.Space(6f);
-            if (GUILayout.Button(T("reset_lens"), _sBtn, GUILayout.Height(25f)))
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(PhotoStudioCamera.KeepSceneryVisible ? T("keep_scenery_on") : T("keep_scenery_off"),
+                PhotoStudioCamera.KeepSceneryVisible ? _sBtnAccent : _sBtn, GUILayout.Height(25f)))
+            {
+                PhotoStudioCamera.KeepSceneryVisible = !PhotoStudioCamera.KeepSceneryVisible;
+                try { if (_keepSceneryCfg != null) _keepSceneryCfg.Value = PhotoStudioCamera.KeepSceneryVisible; }
+                catch { }
+            }
+            GUILayout.Space(5f);
+            if (GUILayout.Button(T("reset_lens"), _sBtn, GUILayout.Width(96f), GUILayout.Height(25f)))
                 PhotoStudioCamera.ResetToVanilla();
+            GUILayout.EndHorizontal();
 
             GUILayout.Space(10f);
             GUILayout.Label(T("guides_sec"), _sSub);
@@ -2087,6 +2251,8 @@ namespace ParaPhotoStudio
                 int totalMin = Mathf.Clamp(Mathf.RoundToInt(val), 0, 1439);
                 txt = (totalMin / 60).ToString("00", CultureInfo.InvariantCulture) + ":" + (totalMin % 60).ToString("00", CultureInfo.InvariantCulture);
             }
+            else if (unit == "int")
+                txt = Mathf.RoundToInt(val).ToString(CultureInfo.InvariantCulture);
             else
                 txt = val.ToString("0.00", CultureInfo.InvariantCulture) + unit;
             GUI.Label(new Rect(box.xMax - 56f, box.y, 56f, 18f), txt, _sVal);
@@ -2263,12 +2429,18 @@ namespace ParaPhotoStudio
         }
     }
 
-    // 直连官方 UIPhotoMode 生命周期（与 ParaFaceLab 相同，零盲区！）
+    // 直连官方 UIPhotoMode 生命周期（仅在真正从非相机态进入时触发 Init，防止 Ctrl+H 恢复界面时误重置灯光锚点与目标锁定！）
     [HarmonyPatch(typeof(UIPhotoMode), "Init")]
     internal static class PpsPhotoModeInitPatch
     {
-        private static void Postfix(UIPhotoMode __instance)
+        private static void Prefix(UIPhotoMode __instance, out bool __state)
         {
+            __state = (__instance != null && !__instance.PhotoModeActive);
+        }
+
+        private static void Postfix(UIPhotoMode __instance, bool __state)
+        {
+            if (!__state) return;
             try { PhotoStudioPlugin.NotifyPhotoModeInit(__instance); }
             catch { }
         }

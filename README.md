@@ -12,14 +12,14 @@ A studio photography toolkit for **Paralives** Photo Mode (tested on Patch 0.1.1
 ## Features / 功能特点
 
 - **3-Point Studio Lighting & 4K Soft Shadows（三点影棚布光与 4K 近景软阴影）**
-  - Three independent lights (**Key / Rim / Fill**) supporting **Main Sun**, **Point**, **Spot**, and **Directional** modes, plus RGB / color temperature quick presets and optional 3D light gizmos.
-  - Five built-in studio looks (**Rembrandt**, **Golden Hour**, **Teal & Gold**, **Cool Backlit**, **Cyber Neon**), an inline **Time of Day (`HH:mm`)** slider synced with Photo Mode, and linear ambient light dimming that preserves indoor reflections.
-  - Temporarily boosts URP shadow resolution to **4096**, tightens 4-cascade close-range splits (`0–6.16 m`), and enables high-quality soft shadows inside Photo Mode (fully restored on exit).
+  - Three independent physical lights (**Key / Side / Fill**) supporting **Main Sun**, **Point**, **Spot** (with `6°–110°` cone, adjustable **Beam Crispness** for sharp flashlight/stage circles, and **Pan Left/Right & Forward/Back** offsets), and **Directional** modes, plus **Dual Character Fresnel Rim Lights (`✦ Rim 1 & 2`)** with **Rim Width**, **Sharpness**, **Coverage**, **Angle / Elevation**, and **HDR Intensity** that trace clean glowing silhouettes on characters without spilling onto walls.
+  - Five built-in studio looks (**Rembrandt**, **Golden Hour**, **Teal & Gold**, **Cool Backlit**, **Cyber Neon**), an inline **Time of Day (`HH:mm`)** slider synced with Photo Mode, and unified ambient dimming that seamlessly syncs both scenery and native character shading (`ToonLitWithOutline` emission, indirect floor, shadow reception, and clean-face smoothing) so characters blend naturally into dark scenes while keeping the vanilla art style.
+  - Temporarily boosts URP shadow resolution to **4096**, tightens 4-cascade close-range splits (`0–6.16 m`), and enables high-quality soft shadows inside Photo Mode — plus built-in **Studio Gobo Masks** (**Spot Circle**, **Venetian Blinds** with adjustable slat density, **Window Frame**) on the Main Sun for dramatic spotlight beams and cinema window shadows with crisp 4K character shadows (fully restored on exit).
   - Selective **Bypass Walls** mode for indoor shoots: lets the Main Sun pass through walls and roofs while keeping full shadows on characters and furniture.
   - **Lock Lights** (default On): anchors your studio rig in world space when switching targets or rotating characters, with 1-click **Align to Target**.
 
 - **Lens Optics, Composition Guides & Smart DoF（镜头光学、构图辅助线与智能景深）**
-  - Free **Field of View (`15°–95°`)** with full-frame equivalent focal presets (`24 / 35 / 50 / 85 mm`) and **Camera Roll / Dutch Angle (`-90° ~ +90°`)**.
+  - Free **Field of View (`15°–95°`)** with full-frame equivalent focal presets (`24 / 35 / 50 / 85 mm`), **Camera Roll / Dutch Angle (`-90° ~ +90°`)**, and a 1-click **Keep Scenery** toggle to stop buildings, fences, and trees from fading out on close-up shots.
   - **Composition Guides**: Rule of Thirds, `9:16` vertical portrait crop overlay, and center crosshair (automatically hidden on `Ctrl+H` and shutter capture).
   - Independent URP **Depth of Field** (**Background** Gaussian & **Cinematic** Bokeh) that writes opaque character meshes properly into the depth buffer so subjects stay crisp while backgrounds blur smoothly, with per-character **Auto Focus** target pinning (**Focus Target**).
 
@@ -58,7 +58,7 @@ A studio photography toolkit for **Paralives** Photo Mode (tested on Patch 0.1.1
 
 ## Installation / 安装方法
 
-1. Download `ParaPhotoStudio_v1.0.0.zip` and extract it.
+1. Download `ParaPhotoStudio_v1.0.1.zip` and extract it.
 2. Copy `BepInEx/plugins/ParaPhotoStudio.dll` into `<Paralives Game Folder>/BepInEx/plugins/`.
 3. Launch Paralives and enter **Photo Mode** — the ParaPhotoStudio panel appears automatically.
 

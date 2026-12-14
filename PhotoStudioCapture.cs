@@ -4,6 +4,9 @@ using System;
 using System.Collections;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
+using HarmonyLib;
+using Paralives.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -13,9 +16,68 @@ namespace ParaPhotoStudio
     public static class PhotoStudioCapture
     {
         public static bool IsCapturing = false;
+        public static bool SuppressOutlines = false;
+        public static float ActiveCaptureScale = 1f;
         public static string LastNotice = "";
         public static float LastNoticeTime = -100f;
         public static string LastError = "";
+        private static bool _capturePatchesInstalled = false;
+
+        internal static void InstallPatches(Harmony h)
+        {
+            if (_capturePatchesInstalled || h == null) return;
+            _capturePatchesInstalled = true;
+
+            try
+            {
+                MethodInfo addPasses = typeof(ScreenSpaceOutlineFeature).GetMethod("AddRenderPasses", BindingFlags.Public | BindingFlags.Instance);
+                MethodInfo pre = typeof(PhotoStudioCapture).GetMethod("PrefixSuppressOutlines", BindingFlags.NonPublic | BindingFlags.Static);
+                if (addPasses != null && pre != null)
+                    h.Patch(addPasses, new HarmonyMethod(pre));
+            }
+            catch (Exception ex) { PhotoStudioPlugin.LogBoth("[Capture] Outline patch skipped: " + ex.Message); }
+
+            try
+            {
+                Type uo = typeof(UpdateOutline);
+                MethodInfo ufp = uo.GetMethod("UpdateForPlayer", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                MethodInfo pre = typeof(PhotoStudioCapture).GetMethod("PrefixSkipOutlineUpdate", BindingFlags.NonPublic | BindingFlags.Static);
+                if (ufp != null && pre != null)
+                    h.Patch(ufp, new HarmonyMethod(pre));
+            }
+            catch (Exception ex) { PhotoStudioPlugin.LogBoth("[Capture] UpdateOutline patch skipped: " + ex.Message); }
+
+            try
+            {
+                Type pprg = typeof(UniversalRenderPipeline).Assembly.GetType("UnityEngine.Rendering.Universal.PostProcessPassRenderGraph");
+                if (pprg != null)
+                {
+                    MethodInfo gm = pprg.GetMethod("GetMaxBokehRadiusInPixels", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static);
+                    MethodInfo post = typeof(PhotoStudioCapture).GetMethod("PostfixBokehRadius", BindingFlags.NonPublic | BindingFlags.Static);
+                    if (gm != null && post != null)
+                        h.Patch(gm, null, new HarmonyMethod(post));
+                }
+            }
+            catch (Exception ex) { PhotoStudioPlugin.LogBoth("[Capture] Bokeh scale patch skipped: " + ex.Message); }
+        }
+
+        private static bool PrefixSuppressOutlines()
+        {
+            return !(SuppressOutlines || UIPhotoMode.TakingPicture);
+        }
+
+        private static bool PrefixSkipOutlineUpdate()
+        {
+            return !(IsCapturing || PhotoStudioPlugin.IsCaptureShieldActive);
+        }
+
+        private static void PostfixBokehRadius(float viewportHeight, ref float __result)
+        {
+            if (ActiveCaptureScale > 1.01f && viewportHeight > 1f)
+            {
+                __result = Mathf.Min(0.05f, (14f * ActiveCaptureScale) / viewportHeight);
+            }
+        }
 
         public static void ResetNotice()
         {
@@ -144,8 +206,34 @@ namespace ParaPhotoStudio
                 rt = RenderTexture.GetTemporary(desc);
                 if (rt == null) throw new InvalidOperationException("Failed to allocate RenderTexture " + outW + "x" + outH);
 
+                // 重新提交 3D 地形草丛与植被（主渲染结束时 DrawMeshInstanced 队列已清空，不补交会导致前景草全部消失！）
+                try
+                {
+                    Terrain3dMeshesManager tm = Terrain3dMeshesManager.Instance;
+                    if (tm != null && !tm.IsTerrain3dMeshesHidden)
+                    {
+                        Vector3 lookTarget = cam.transform.position;
+                        PlayerManager pm = PlayerManager.Instance;
+                        if (pm != null && pm.HybridPlayer1 != null && pm.HybridPlayer1.HybridCamera != null
+                            && pm.HybridPlayer1.HybridCamera.FreeCamera != null
+                            && pm.HybridPlayer1.HybridCamera.FreeCamera.LookTarget != null)
+                        {
+                            lookTarget = pm.HybridPlayer1.HybridCamera.FreeCamera.LookTarget.position;
+                        }
+                        tm.Render3dMeshes(cam, lookTarget);
+                    }
+                }
+                catch { }
+
+                // 单帧屏蔽选人/悬停白边，并按超清倍率等比放开 Bokeh 景深散景半径上限
+                SuppressOutlines = true;
+                ActiveCaptureScale = effScale;
+
                 cam.targetTexture = rt;
                 cam.Render();
+
+                SuppressOutlines = false;
+                ActiveCaptureScale = 1f;
 
                 RenderTexture.active = rt;
                 tex = new Texture2D(outW, outH, TextureFormat.RGB24, false, false);
@@ -180,6 +268,8 @@ namespace ParaPhotoStudio
             }
             finally
             {
+                SuppressOutlines = false;
+                ActiveCaptureScale = 1f;
                 try { cam.targetTexture = prevCamTarget; } catch { }
                 try { RenderTexture.active = prevActiveRt; } catch { }
                 if (tex != null)
@@ -228,6 +318,7 @@ namespace ParaPhotoStudio
 
                 UIPhotoMode.TakingPicture = false;
                 IsCapturing = false;
+                PhotoStudioPlugin.ExtendCaptureShield(0.35f);
             }
 
             if (savedOk)

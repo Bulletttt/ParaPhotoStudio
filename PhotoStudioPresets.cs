@@ -29,9 +29,24 @@ namespace ParaPhotoStudio
         public float AngleDeg;
         public float HeightOffset;
         public float Distance;
+        public float PanX;
+        public float PanZ;
         public float Intensity;
         public float Range;
         public float SpotAngle;
+        public float SpotCrispness = 0.78f;
+        public StudioColorDto Color;
+    }
+
+    public sealed class StudioRimLightDto
+    {
+        public bool Enabled;
+        public float AngleDeg;
+        public float ElevationDeg;
+        public float Width;
+        public float Sharpness;
+        public float Coverage;
+        public float Intensity;
         public StudioColorDto Color;
     }
 
@@ -49,7 +64,14 @@ namespace ParaPhotoStudio
         // 布光
         public float AmbientMultiplier = 1f;
         public bool MainLightPassWalls = true;
+        public int GoboMode;
+        public float GoboSize = 1.35f;
+        public float GoboBlindsCount = 12f;
+        public float GoboOffsetY;
+        public float GoboRollDeg;
         public StudioLightDto[] Lights;
+        public bool RimApplyAllNearby = true;
+        public StudioRimLightDto[] RimLights;
 
         // 景深
         public bool DofEnabled;
@@ -260,6 +282,11 @@ namespace ParaPhotoStudio
 
             dto.AmbientMultiplier = PhotoStudioLights.AmbientMultiplier;
             dto.MainLightPassWalls = PhotoStudioLights.MainLightPassWalls;
+            dto.GoboMode = PhotoStudioLights.GoboMode;
+            dto.GoboSize = PhotoStudioLights.GoboSize;
+            dto.GoboBlindsCount = PhotoStudioLights.GoboBlindsCount;
+            dto.GoboOffsetY = PhotoStudioLights.GoboOffsetY;
+            dto.GoboRollDeg = PhotoStudioLights.GoboRollDeg;
             dto.Lights = new StudioLightDto[PhotoStudioLights.Slots.Length];
             for (int i = 0; i < PhotoStudioLights.Slots.Length; i++)
             {
@@ -275,10 +302,30 @@ namespace ParaPhotoStudio
                     AngleDeg = s.AngleDeg,
                     HeightOffset = s.HeightOffset,
                     Distance = s.Distance,
+                    PanX = s.PanX,
+                    PanZ = s.PanZ,
                     Intensity = s.Intensity,
                     Range = s.Range,
                     SpotAngle = s.SpotAngle,
+                    SpotCrispness = s.SpotCrispness,
                     Color = new StudioColorDto(s.Color)
+                };
+            }
+            dto.RimApplyAllNearby = PhotoStudioRimLight.ApplyToAllNearby;
+            dto.RimLights = new StudioRimLightDto[PhotoStudioRimLight.Slots.Length];
+            for (int i = 0; i < PhotoStudioRimLight.Slots.Length; i++)
+            {
+                RimLightSlot rs = PhotoStudioRimLight.Slots[i];
+                dto.RimLights[i] = new StudioRimLightDto
+                {
+                    Enabled = rs.Enabled,
+                    AngleDeg = rs.AngleDeg,
+                    ElevationDeg = rs.ElevationDeg,
+                    Width = rs.Width,
+                    Sharpness = rs.Sharpness,
+                    Coverage = rs.Coverage,
+                    Intensity = rs.Intensity,
+                    Color = new StudioColorDto(rs.Color)
                 };
             }
 
@@ -328,6 +375,11 @@ namespace ParaPhotoStudio
 
             PhotoStudioLights.AmbientMultiplier = Mathf.Clamp(dto.AmbientMultiplier, 0f, 1.60f);
             PhotoStudioLights.MainLightPassWalls = dto.MainLightPassWalls;
+            PhotoStudioLights.GoboMode = Mathf.Clamp(dto.GoboMode, 0, 3);
+            PhotoStudioLights.GoboSize = Mathf.Clamp(dto.GoboSize > 0.05f ? dto.GoboSize : 1.35f, 0.30f, 4.00f);
+            PhotoStudioLights.GoboBlindsCount = Mathf.Clamp(dto.GoboBlindsCount >= 4f ? dto.GoboBlindsCount : 12f, 4f, 64f);
+            PhotoStudioLights.GoboOffsetY = Mathf.Clamp(dto.GoboOffsetY, -2.0f, 2.0f);
+            PhotoStudioLights.GoboRollDeg = Mathf.Clamp(dto.GoboRollDeg, -90f, 90f);
             if (dto.Lights != null)
             {
                 int n = Mathf.Min(dto.Lights.Length, PhotoStudioLights.Slots.Length);
@@ -343,11 +395,33 @@ namespace ParaPhotoStudio
                     s.ShadowStrength = Mathf.Clamp01(ld.ShadowStrength);
                     s.AngleDeg = Mathf.Clamp(ld.AngleDeg, -180f, 180f);
                     s.HeightOffset = Mathf.Clamp(ld.HeightOffset, -1.2f, 2.0f);
-                    s.Distance = Mathf.Clamp(ld.Distance, 0.3f, 5.0f);
-                    s.Intensity = Mathf.Clamp(ld.Intensity, 0f, 15f);
-                    s.Range = Mathf.Clamp(ld.Range, 1f, 10f);
-                    s.SpotAngle = Mathf.Clamp(ld.SpotAngle, 18f, 110f);
+                    s.Distance = Mathf.Clamp(ld.Distance, 0.3f, 8.0f);
+                    s.PanX = Mathf.Clamp(ld.PanX, -4.0f, 4.0f);
+                    s.PanZ = Mathf.Clamp(ld.PanZ, -4.0f, 4.0f);
+                    s.Intensity = Mathf.Clamp(ld.Intensity, 0f, 30f);
+                    s.Range = Mathf.Clamp(ld.Range, 1f, 16f);
+                    s.SpotAngle = Mathf.Clamp(ld.SpotAngle, 6f, 110f);
+                    s.SpotCrispness = Mathf.Clamp(ld.SpotCrispness > 0.01f ? ld.SpotCrispness : 0.78f, 0.15f, 0.96f);
                     if (ld.Color != null) s.Color = ld.Color.ToColor();
+                }
+            }
+            if (dto.RimLights != null)
+            {
+                PhotoStudioRimLight.ApplyToAllNearby = dto.RimApplyAllNearby;
+                int rn = Mathf.Min(dto.RimLights.Length, PhotoStudioRimLight.Slots.Length);
+                for (int i = 0; i < rn; i++)
+                {
+                    StudioRimLightDto rd = dto.RimLights[i];
+                    if (rd == null) continue;
+                    RimLightSlot rs = PhotoStudioRimLight.Slots[i];
+                    rs.Enabled = rd.Enabled;
+                    rs.AngleDeg = Mathf.Clamp(rd.AngleDeg, -180f, 180f);
+                    rs.ElevationDeg = Mathf.Clamp(rd.ElevationDeg, -75f, 75f);
+                    rs.Width = Mathf.Clamp(rd.Width > 0.01f ? rd.Width : 0.46f, 0.05f, 1.0f);
+                    rs.Sharpness = Mathf.Clamp(rd.Sharpness > 0.01f ? rd.Sharpness : 0.62f, 0.05f, 0.98f);
+                    rs.Coverage = Mathf.Clamp(rd.Coverage > 0.01f ? rd.Coverage : 0.56f, 0.05f, 1.0f);
+                    rs.Intensity = Mathf.Clamp(rd.Intensity, 0f, 6f);
+                    if (rd.Color != null) rs.Color = rd.Color.ToColor();
                 }
             }
             PhotoStudioLights.ResetSessionDiag();

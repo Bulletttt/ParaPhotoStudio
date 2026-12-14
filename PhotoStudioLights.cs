@@ -25,10 +25,13 @@ namespace ParaPhotoStudio
         public float ShadowStrength; // 阴影浓度 0 ~ 1
         public float AngleDeg;       // 水平环绕角 -180 ~ 180
         public float HeightOffset;   // 上下高度/仰角偏移 -1.2 ~ 2.0m
-        public float Distance;       // 距离 0.3 ~ 5.0m
-        public float Intensity;      // 影棚亮度 0 ~ 15
-        public float Range;          // 照射范围 1 ~ 10m
-        public float SpotAngle;      // 聚光张角 18 ~ 110°
+        public float Distance;       // 距离 0.3 ~ 8.0m
+        public float PanX;           // 左右平移偏移 -4.0 ~ +4.0m（让光斑自由滑到双人中间或墙面）
+        public float PanZ;           // 前后平移偏移 -4.0 ~ +4.0m
+        public float Intensity;      // 影棚亮度 0 ~ 30 (主天光 0 ~ 15)
+        public float Range;          // 照射范围 1 ~ 16m
+        public float SpotAngle;      // 聚光张角 6 ~ 110°
+        public float SpotCrispness;  // 聚光光斑边缘锐度 0.15 ~ 0.96（越高越接近手电筒清晰硬边光圈）
         public Color Color;
 
         internal GameObject Go;
@@ -44,6 +47,13 @@ namespace ParaPhotoStudio
         public static bool ShowGizmos = true;          // 2077 同款 3D 灯光道具球（Ctrl+H 与拍照自动隐身）
         public static bool MainLightPassWalls = true;  // 室内真阴影：临时让屋顶/墙体透光不遮挡主光，保留人物与家具真阴影！
 
+        // 电影片场隐形遮光片 / 束光筒 (ShadowsOnly Gobo)：给拥有 4K 真阴影的「主天光」切出圆形聚光灯 / 百叶窗 / 窗格，且保留清晰墙面人影！
+        public static int GoboMode = 0;                // 0 = 关闭, 1 = 圆形束光, 2 = 百叶窗, 3 = 窗格
+        public static float GoboSize = 1.35f;          // 0.30 ~ 4.00 m（光圈半径 / 窗框尺度）
+        public static float GoboBlindsCount = 12f;     // 4 ~ 64（百叶窗条纹密度，高密度可在脸部切出多道细密电影条纹）
+        public static float GoboOffsetY = 0.0f;        // -2.0 ~ +2.0 m（上下平移光圈）
+        public static float GoboRollDeg = 0.0f;        // -90° ~ +90°（百叶窗/窗格倾斜角度）
+
         public static readonly StudioLightSlot[] Slots = new StudioLightSlot[]
         {
             new StudioLightSlot
@@ -57,9 +67,12 @@ namespace ParaPhotoStudio
                 AngleDeg = 48f,
                 HeightOffset = 0.85f,
                 Distance = 1.50f,
+                PanX = 0f,
+                PanZ = 0f,
                 Intensity = 3.2f,
-                Range = 4.5f,
-                SpotAngle = 44f,
+                Range = 6.0f,
+                SpotAngle = 36f,
+                SpotCrispness = 0.80f,
                 Color = new Color(1.00f, 0.91f, 0.80f, 1f)
             },
             new StudioLightSlot
@@ -73,9 +86,12 @@ namespace ParaPhotoStudio
                 AngleDeg = -135f,
                 HeightOffset = 0.60f,
                 Distance = 1.25f,
+                PanX = 0f,
+                PanZ = 0f,
                 Intensity = 3.6f,
-                Range = 3.2f,
+                Range = 4.5f,
                 SpotAngle = 38f,
+                SpotCrispness = 0.72f,
                 Color = new Color(0.38f, 0.76f, 1.00f, 1f)
             },
             new StudioLightSlot
@@ -89,9 +105,12 @@ namespace ParaPhotoStudio
                 AngleDeg = -32f,
                 HeightOffset = 0.15f,
                 Distance = 1.45f,
+                PanX = 0f,
+                PanZ = 0f,
                 Intensity = 1.0f,
-                Range = 3.6f,
+                Range = 4.5f,
                 SpotAngle = 58f,
+                SpotCrispness = 0.55f,
                 Color = new Color(0.95f, 0.92f, 1.00f, 1f)
             }
         };
@@ -173,9 +192,49 @@ namespace ParaPhotoStudio
         private static Color _origAmbientEquator;
         private static Color _origAmbientGround;
 
+        private static GameObject _goboGo = null;
+        private static Mesh _goboMesh = null;
+        private static Material _goboMat = null;
+        private static int _builtGoboMode = -1;
+        private static float _builtGoboSize = -1f;
+        private static int _builtGoboSlats = -1;
+
+        // 角色原版着色器 (ToonLitWithOutline) 自发光/暗部底色/阴影接收同步：
+        // Paralives 原版角色材质自带 _UseEmission=1 (_EmissionColor≈0.354)、_IndirectLightMinColor≈0.1、
+        // _ReceiveShadowMappingAmount≈0.505，导致压暗环境光只暗场景不暗人、且百叶窗/强阴影在人物身上偏淡。
+        // 拍照模式内按「环境光亮度」与「阴影浓度」同步驱动这些属性，退出/重置 100% 原样恢复！
+        private sealed class ToonCharMatBackup
+        {
+            public Material Mat;
+            public bool HasEmissionColor;
+            public Color OrigEmissionColor;
+            public bool HasIndirectMin;
+            public Color OrigIndirectMin;
+            public bool HasIndirectMult;
+            public float OrigIndirectMult;
+            public bool HasDirectMult;
+            public float OrigDirectMult;
+            public bool HasCelMid;
+            public float OrigCelMid;
+            public bool HasCelSoft;
+            public float OrigCelSoft;
+            public bool HasReceiveShadow;
+            public float OrigReceiveShadow;
+            public bool HasShadowPosOffset;
+            public float OrigShadowPosOffset;
+            public bool HasShadowColor;
+            public Color OrigShadowColor;
+            public bool HasOutlineColor;
+            public Color OrigOutlineColor;
+        }
+
+        private static readonly Dictionary<int, ToonCharMatBackup> _toonMatBackups = new Dictionary<int, ToonCharMatBackup>();
+        private static bool _loggedToonSync = false;
+
         public static void ResetSessionDiag()
         {
             _loggedDiagThisSession = false;
+            _loggedToonSync = false;
             LastError = "";
         }
 
@@ -368,12 +427,25 @@ namespace ParaPhotoStudio
             // 0 = 伦勃朗, 1 = 落日暖调, 2 = 暗调青金, 3 = 冷绿逆光, 4 = 重置还原, 5 = 赛博霓虹
             if (idx == 4)
             {
-                for (int i = 0; i < Slots.Length; i++) Slots[i].Enabled = false;
+                for (int i = 0; i < Slots.Length; i++)
+                {
+                    Slots[i].Enabled = false;
+                    Slots[i].PanX = 0f;
+                    Slots[i].PanZ = 0f;
+                }
                 AmbientMultiplier = 1.0f;
+                GoboMode = 0;
+                GoboSize = 1.35f;
+                GoboBlindsCount = 12f;
+                GoboOffsetY = 0f;
+                GoboRollDeg = 0f;
+                HideGobo();
+                RestoreCharacterLightingSync();
                 RestoreAmbientSettingsIfNeeded();
                 RestoreSunStateIfNeeded();
                 RestoreBuildingShellShadows();
                 RestoreUrpMainShadowBoost();
+                PhotoStudioRimLight.ResetDefaults();
                 PhotoStudioPostFX.ApplyGradePreset(4);
                 PhotoStudioPlugin.LogBoth("[Lights] All lights & PostFX reset.");
                 return;
@@ -425,6 +497,8 @@ namespace ParaPhotoStudio
                 PhotoStudioPostFX.ApplyGradePreset(5);
             }
 
+            // 内置布光预设不再强行开启角色菲涅尔轮廓光，避免与场景色调违和（保留给用户在「✦ 轮廓」中按需手动开启）
+            PhotoStudioRimLight.ResetDefaults();
             _loggedDiagThisSession = false;
             PhotoStudioPlugin.LogBoth("[Lights] Applied preset #" + idx + " (Ambient=" + AmbientMultiplier.ToString("0.00") + ")");
         }
@@ -441,9 +515,12 @@ namespace ParaPhotoStudio
             s.AngleDeg = ang;
             s.HeightOffset = h;
             s.Distance = dist;
+            s.PanX = 0f;
+            s.PanZ = 0f;
             s.Intensity = inten;
             s.Range = range;
             s.SpotAngle = spotAng;
+            s.SpotCrispness = 0.72f;
             s.Color = col;
         }
 
@@ -546,8 +623,10 @@ namespace ParaPhotoStudio
                     {
                         l.type = LightType.Spot;
                         l.intensity = s.Intensity;
-                        l.spotAngle = s.SpotAngle;
-                        l.innerSpotAngle = s.SpotAngle * 0.22f;
+                        float sa = Mathf.Clamp(s.SpotAngle, 6f, 110f);
+                        l.spotAngle = sa;
+                        float crisp = Mathf.Clamp(s.SpotCrispness > 0.01f ? s.SpotCrispness : 0.78f, 0.15f, 0.96f);
+                        l.innerSpotAngle = Mathf.Clamp(sa * crisp, 1f, sa - 0.4f);
                     }
                     else
                     {
@@ -569,6 +648,7 @@ namespace ParaPhotoStudio
                 UpdateBuildingShellShadowBypass(needShellBypass);
                 ActivePointSpotCount = extraActive;
                 ApplyMainSunOverride();
+                ApplyCharacterLightingSync();
 
                 if (anyEnabled && !_loggedDiagThisSession)
                 {
@@ -688,6 +768,8 @@ namespace ParaPhotoStudio
                     Transform lt = primary.LightTransform != null ? primary.LightTransform : primary.Light.transform;
                     lt.rotation = Quaternion.LookRotation(dir, Vector3.up);
 
+                    UpdateMainSunGobo(sunSlot, targetPos, fwd, right, dir);
+
                     primary.Light.enabled = true;
                     primary.Light.color = sunSlot.Color;
                     // 0 ~ 15 滑块映射到 0 ~ 6.75 方向光（3.2 -> 1.44 精准不爆白！）
@@ -721,6 +803,7 @@ namespace ParaPhotoStudio
                 }
                 else if (dimOnly)
                 {
+                    HideGobo();
                     RestoreSunStateIfNeeded();
                     BoostSunLightSoftShadows(primary.Light);
                     float k = Mathf.Clamp(AmbientMultiplier, 0.04f, 1.6f);
@@ -732,6 +815,10 @@ namespace ParaPhotoStudio
                             sv.Light.intensity *= sunK;
                     }
                     MainSunOverrideActive = false;
+                }
+                else
+                {
+                    HideGobo();
                 }
             }
             catch (Exception ex)
@@ -793,6 +880,199 @@ namespace ParaPhotoStudio
             catch { }
         }
 
+        public static void RestoreCharacterLightingSync()
+        {
+            if (_toonMatBackups.Count == 0) return;
+            foreach (var kv in _toonMatBackups)
+            {
+                ToonCharMatBackup bak = kv.Value;
+                if (bak == null || bak.Mat == null) continue;
+                try
+                {
+                    if (bak.HasEmissionColor) bak.Mat.SetColor("_EmissionColor", bak.OrigEmissionColor);
+                    if (bak.HasIndirectMin) bak.Mat.SetColor("_IndirectLightMinColor", bak.OrigIndirectMin);
+                    if (bak.HasIndirectMult) bak.Mat.SetFloat("_IndirectLightMultiplier", bak.OrigIndirectMult);
+                    if (bak.HasDirectMult) bak.Mat.SetFloat("_DirectLightMultiplier", bak.OrigDirectMult);
+                    if (bak.HasCelMid) bak.Mat.SetFloat("_CelShadeMidPoint", bak.OrigCelMid);
+                    if (bak.HasCelSoft) bak.Mat.SetFloat("_CelShadeSoftness", bak.OrigCelSoft);
+                    if (bak.HasReceiveShadow) bak.Mat.SetFloat("_ReceiveShadowMappingAmount", bak.OrigReceiveShadow);
+                    if (bak.HasShadowPosOffset) bak.Mat.SetFloat("_ReceiveShadowMappingPosOffset", bak.OrigShadowPosOffset);
+                    if (bak.HasShadowColor) bak.Mat.SetColor("_ShadowMapColor", bak.OrigShadowColor);
+                    if (bak.HasOutlineColor) bak.Mat.SetColor("_OutlineColor", bak.OrigOutlineColor);
+                }
+                catch { }
+            }
+            _toonMatBackups.Clear();
+            _loggedToonSync = false;
+        }
+
+        private static void ApplyCharacterLightingSync()
+        {
+            if (!PhotoStudioPlugin.InPhotoMode)
+            {
+                RestoreCharacterLightingSync();
+                return;
+            }
+
+            StudioLightSlot sunSlot = null;
+            for (int i = 0; i < Slots.Length; i++)
+            {
+                if (Slots[i].Enabled && Slots[i].LightMode == 3)
+                {
+                    sunSlot = Slots[i];
+                    break;
+                }
+            }
+
+            float k = Mathf.Clamp(AmbientMultiplier, 0f, 1.60f);
+            bool needAmbient = Mathf.Abs(k - 1.0f) > 0.005f;
+            bool needShadow = (sunSlot != null && sunSlot.CastShadows);
+
+            if (!needAmbient && !needShadow)
+            {
+                if (_toonMatBackups.Count > 0) RestoreCharacterLightingSync();
+                return;
+            }
+
+            try
+            {
+                CharacterManager cm = CharacterManager.Instance;
+                if (cm == null || cm.PhotoModeDuplicatedCharacterVisuals == null) return;
+
+                float dimFactor = Mathf.Clamp01(1.0f - k);
+                bool goboActive = (GoboMode != 0 && needShadow);
+                float emScale = k <= 1.0f ? k : Mathf.Lerp(1.0f, k, 0.65f);
+                float indMultScale = k <= 1.0f ? k : Mathf.Lerp(1.0f, k, 0.50f);
+                // 压低自发光后同步补偿直射光亮度（最高 +52%），让受光面与亮条纹保持通透暖金而不发灰闷！
+                float directBoost = 1.0f + dimFactor * 0.52f;
+                // 柔化低模脸部法线卡通硬边，消掉眼窝/鼻翼/嘴角的莫名灰斑，同时完整保留 4K 百叶窗/束光筒真阴影
+                float cleanFaceStrength = Mathf.Max(dimFactor, goboActive ? 0.92f : (needShadow ? 0.55f : 0f));
+                float shadowColScale = Mathf.Clamp01(k);
+                float outlineScale = k < 1.0f ? Mathf.Lerp(0.18f, 1.0f, k) : 1.0f;
+
+                int touchedCount = 0;
+                ToonCharMatBackup firstBak = null;
+
+                foreach (var kv in cm.PhotoModeDuplicatedCharacterVisuals)
+                {
+                    CharacterVisual vis = kv.Value;
+                    if (vis == null || !vis.gameObject.activeInHierarchy) continue;
+
+                    Renderer[] rends = vis.GetComponentsInChildren<Renderer>(false);
+                    for (int ri = 0; ri < rends.Length; ri++)
+                    {
+                        Renderer r = rends[ri];
+                        if (r == null || !r.enabled) continue;
+                        string rname = r.gameObject.name ?? "";
+                        if (rname == "__PPS_CharDepthProxy" || rname.StartsWith("__PPS_RimShell_")) continue;
+
+                        Material[] mats = r.sharedMaterials;
+                        if (mats == null) continue;
+                        for (int mi = 0; mi < mats.Length; mi++)
+                        {
+                            Material m = mats[mi];
+                            if (m == null || m.shader == null) continue;
+                            bool hasIndMin = m.HasProperty("_IndirectLightMinColor");
+                            bool hasRecv = m.HasProperty("_ReceiveShadowMappingAmount");
+                            if (!hasIndMin && !hasRecv) continue;
+
+                            int id = m.GetInstanceID();
+                            ToonCharMatBackup bak;
+                            if (!_toonMatBackups.TryGetValue(id, out bak) || bak == null || bak.Mat == null)
+                            {
+                                bak = new ToonCharMatBackup
+                                {
+                                    Mat = m,
+                                    HasEmissionColor = m.HasProperty("_EmissionColor"),
+                                    OrigEmissionColor = m.HasProperty("_EmissionColor") ? m.GetColor("_EmissionColor") : Color.black,
+                                    HasIndirectMin = hasIndMin,
+                                    OrigIndirectMin = hasIndMin ? m.GetColor("_IndirectLightMinColor") : Color.black,
+                                    HasIndirectMult = m.HasProperty("_IndirectLightMultiplier"),
+                                    OrigIndirectMult = m.HasProperty("_IndirectLightMultiplier") ? m.GetFloat("_IndirectLightMultiplier") : 0.5f,
+                                    HasDirectMult = m.HasProperty("_DirectLightMultiplier"),
+                                    OrigDirectMult = m.HasProperty("_DirectLightMultiplier") ? m.GetFloat("_DirectLightMultiplier") : 1.0f,
+                                    HasCelMid = m.HasProperty("_CelShadeMidPoint"),
+                                    OrigCelMid = m.HasProperty("_CelShadeMidPoint") ? m.GetFloat("_CelShadeMidPoint") : -0.027f,
+                                    HasCelSoft = m.HasProperty("_CelShadeSoftness"),
+                                    OrigCelSoft = m.HasProperty("_CelShadeSoftness") ? m.GetFloat("_CelShadeSoftness") : 0.205f,
+                                    HasReceiveShadow = hasRecv,
+                                    OrigReceiveShadow = hasRecv ? m.GetFloat("_ReceiveShadowMappingAmount") : 0.5f,
+                                    HasShadowPosOffset = m.HasProperty("_ReceiveShadowMappingPosOffset"),
+                                    OrigShadowPosOffset = m.HasProperty("_ReceiveShadowMappingPosOffset") ? m.GetFloat("_ReceiveShadowMappingPosOffset") : 0.0f,
+                                    HasShadowColor = m.HasProperty("_ShadowMapColor"),
+                                    OrigShadowColor = m.HasProperty("_ShadowMapColor") ? m.GetColor("_ShadowMapColor") : Color.white,
+                                    HasOutlineColor = m.HasProperty("_OutlineColor"),
+                                    OrigOutlineColor = m.HasProperty("_OutlineColor") ? m.GetColor("_OutlineColor") : Color.gray
+                                };
+                                _toonMatBackups[id] = bak;
+                            }
+
+                            if (bak.HasEmissionColor)
+                            {
+                                Color oe = bak.OrigEmissionColor;
+                                m.SetColor("_EmissionColor", new Color(oe.r * emScale, oe.g * emScale, oe.b * emScale, oe.a));
+                            }
+                            if (bak.HasIndirectMin)
+                            {
+                                Color oi = bak.OrigIndirectMin;
+                                m.SetColor("_IndirectLightMinColor", new Color(oi.r * k, oi.g * k, oi.b * k, oi.a));
+                            }
+                            if (bak.HasIndirectMult)
+                                m.SetFloat("_IndirectLightMultiplier", bak.OrigIndirectMult * indMultScale);
+                            if (bak.HasDirectMult)
+                                m.SetFloat("_DirectLightMultiplier", bak.OrigDirectMult * directBoost);
+
+                            if (bak.HasCelMid)
+                                m.SetFloat("_CelShadeMidPoint", Mathf.Lerp(bak.OrigCelMid, -0.48f, cleanFaceStrength));
+                            if (bak.HasCelSoft)
+                                m.SetFloat("_CelShadeSoftness", Mathf.Lerp(bak.OrigCelSoft, 0.52f, cleanFaceStrength));
+
+                            if (bak.HasReceiveShadow)
+                            {
+                                float targetRecv = needShadow
+                                    ? Mathf.Clamp01(sunSlot.ShadowStrength)
+                                    : (k < 1.0f ? Mathf.Lerp(0.90f, bak.OrigReceiveShadow, k) : bak.OrigReceiveShadow);
+                                m.SetFloat("_ReceiveShadowMappingAmount", targetRecv);
+                            }
+                            if (bak.HasShadowPosOffset)
+                            {
+                                // 适度前推阴影采样点跳过贴脸刘海/镜框/低模眼窝自阴影，同时 5m 外的百叶窗与束光筒依然 100% 锐利！
+                                float addOff = goboActive ? 0.065f : (needShadow ? 0.035f * cleanFaceStrength : 0.0f);
+                                m.SetFloat("_ReceiveShadowMappingPosOffset", bak.OrigShadowPosOffset + addOff);
+                            }
+                            if (bak.HasShadowColor)
+                            {
+                                Color os = bak.OrigShadowColor;
+                                float warmG = k < 1.0f ? 0.94f : 1.0f;
+                                float warmB = k < 1.0f ? 0.90f : 1.0f;
+                                m.SetColor("_ShadowMapColor", new Color(os.r * shadowColScale, os.g * shadowColScale * warmG, os.b * shadowColScale * warmB, os.a));
+                            }
+                            if (bak.HasOutlineColor)
+                            {
+                                Color oo = bak.OrigOutlineColor;
+                                m.SetColor("_OutlineColor", new Color(oo.r * outlineScale, oo.g * outlineScale, oo.b * outlineScale, oo.a));
+                            }
+
+                            if (firstBak == null) firstBak = bak;
+                            touchedCount++;
+                        }
+                    }
+                }
+
+                if (!_loggedToonSync && touchedCount > 0 && firstBak != null)
+                {
+                    _loggedToonSync = true;
+                    PhotoStudioPlugin.LogBoth("[Lights] Character ToonSync ON! mats=" + touchedCount
+                        + " origEm=" + firstBak.OrigEmissionColor.r.ToString("0.00")
+                        + " origDir=" + firstBak.OrigDirectMult.ToString("0.00")
+                        + " origCel=(" + firstBak.OrigCelMid.ToString("0.00") + "," + firstBak.OrigCelSoft.ToString("0.00") + ")"
+                        + " origRecvShd=" + firstBak.OrigReceiveShadow.ToString("0.00")
+                        + " origPosOff=" + firstBak.OrigShadowPosOffset.ToString("0.00"));
+                }
+            }
+            catch { }
+        }
+
         private static void ComputeSlotPose(StudioLightSlot s, Camera cam, Vector3 targetPos, Vector3 refFwd, Vector3 refRight,
             out Vector3 lightPos, out Vector3 aimPos)
         {
@@ -803,17 +1083,21 @@ namespace ParaPhotoStudio
                 Vector3 cRight = ct.right;
                 Vector3 cUp = ct.up;
 
-                aimPos = ct.position + cFwd * Mathf.Max(1.2f, s.Distance);
+                Vector3 pan = cRight * s.PanX + cFwd * s.PanZ;
+                aimPos = ct.position + cFwd * Mathf.Max(1.2f, s.Distance) + pan;
                 float rad = s.AngleDeg * Mathf.Deg2Rad;
                 Vector3 offset = (-cFwd * (Mathf.Cos(rad) * 0.35f) + cRight * (Mathf.Sin(rad) * s.Distance * 0.75f) + cUp * s.HeightOffset);
-                lightPos = ct.position + cFwd * 0.35f + offset;
+                lightPos = ct.position + cFwd * 0.35f + offset + pan;
                 return;
             }
 
-            aimPos = targetPos;
+            // 环绕角色/固定灯架模式下，左右偏移 (+X = 正面视角的右侧) 与前后偏移 (+Z = 朝背景方向) 同时平移灯位与光斑落点
+            Vector3 panWorld = (-refRight) * s.PanX + (-refFwd) * s.PanZ;
+            Vector3 center = targetPos + panWorld;
+            aimPos = center;
             float aRad = s.AngleDeg * Mathf.Deg2Rad;
             Vector3 horizDir = (refFwd * Mathf.Cos(aRad) + refRight * Mathf.Sin(aRad)).normalized;
-            lightPos = targetPos + horizDir * s.Distance + Vector3.up * s.HeightOffset;
+            lightPos = center + horizDir * s.Distance + Vector3.up * s.HeightOffset;
         }
 
         private static void UpdateGizmo(StudioLightSlot s, int idx, bool show, Vector3 pos)
@@ -919,8 +1203,194 @@ namespace ParaPhotoStudio
             s.UrpData = uald;
         }
 
+        private static void HideGobo()
+        {
+            if (_goboGo != null && _goboGo.activeSelf)
+                _goboGo.SetActive(false);
+        }
+
+        private static void DestroyGobo()
+        {
+            if (_goboGo != null)
+            {
+                try { UnityEngine.Object.Destroy(_goboGo); } catch { }
+                _goboGo = null;
+            }
+            if (_goboMesh != null)
+            {
+                try { UnityEngine.Object.Destroy(_goboMesh); } catch { }
+                _goboMesh = null;
+            }
+            if (_goboMat != null)
+            {
+                try { UnityEngine.Object.Destroy(_goboMat); } catch { }
+                _goboMat = null;
+            }
+            _builtGoboMode = -1;
+            _builtGoboSize = -1f;
+            _builtGoboSlats = -1;
+        }
+
+        private static void UpdateMainSunGobo(StudioLightSlot sunSlot, Vector3 targetPos, Vector3 refFwd, Vector3 refRight, Vector3 lightDir)
+        {
+            if (GoboMode == 0 || sunSlot == null || !sunSlot.Enabled || !sunSlot.CastShadows)
+            {
+                HideGobo();
+                return;
+            }
+
+            try
+            {
+                if (_goboGo == null)
+                {
+                    Shader sh = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Shader Graphs/White") ?? Shader.Find("Standard");
+                    if (sh == null) return;
+
+                    _goboMat = new Material(sh);
+                    _goboMat.name = "__PPS_GoboShadowMat";
+                    if (_goboMat.HasProperty("_BaseColor")) _goboMat.SetColor("_BaseColor", Color.black);
+                    if (_goboMat.HasProperty("_Color")) _goboMat.SetColor("_Color", Color.black);
+                    if (_goboMat.HasProperty("_Cull")) _goboMat.SetFloat("_Cull", (float)CullMode.Off);
+
+                    _goboMesh = new Mesh();
+                    _goboMesh.name = "__PPS_GoboMesh";
+
+                    _goboGo = new GameObject("__PPS_StudioGobo");
+                    _goboGo.layer = 0;
+                    MeshFilter mf = _goboGo.AddComponent<MeshFilter>();
+                    mf.sharedMesh = _goboMesh;
+                    MeshRenderer mr = _goboGo.AddComponent<MeshRenderer>();
+                    mr.sharedMaterial = _goboMat;
+                    mr.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+                    mr.receiveShadows = false;
+                    mr.lightProbeUsage = LightProbeUsage.Off;
+                    mr.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                }
+
+                float size = Mathf.Clamp(GoboSize, 0.30f, 4.00f);
+                int slats = Mathf.Clamp(Mathf.RoundToInt(GoboBlindsCount), 4, 64);
+                if (_builtGoboMode != GoboMode || Mathf.Abs(_builtGoboSize - size) > 0.005f || (GoboMode == 2 && _builtGoboSlats != slats))
+                {
+                    RebuildGoboMesh(_goboMesh, GoboMode, size, slats);
+                    _builtGoboMode = GoboMode;
+                    _builtGoboSize = size;
+                    _builtGoboSlats = slats;
+                }
+
+                if (!_goboGo.activeSelf) _goboGo.SetActive(true);
+
+                // 光斑落点中心 = 目标中心 + 左右偏移 + 前后偏移 + 上下偏移；将隐形遮光片架在来光上游 5m 处，绝不挡住角色与墙面之间
+                Vector3 beamCenter = targetPos + (-refRight) * sunSlot.PanX + (-refFwd) * sunSlot.PanZ + Vector3.up * GoboOffsetY;
+                Vector3 upRef = Mathf.Abs(lightDir.y) > 0.96f ? refFwd : Vector3.up;
+                Quaternion rot = Quaternion.LookRotation(lightDir, upRef);
+                if (GoboMode != 1 && Mathf.Abs(GoboRollDeg) > 0.05f)
+                    rot = rot * Quaternion.AngleAxis(Mathf.Clamp(GoboRollDeg, -90f, 90f), Vector3.forward);
+
+                _goboGo.transform.position = beamCenter - lightDir * 5.0f;
+                _goboGo.transform.rotation = rot;
+                _goboGo.transform.localScale = Vector3.one;
+            }
+            catch (Exception ex)
+            {
+                LastError = "Gobo: " + ex.Message;
+            }
+        }
+
+        private static void RebuildGoboMesh(Mesh mesh, int mode, float size, int blindsCount)
+        {
+            List<Vector3> verts = new List<Vector3>(256);
+            List<int> tris = new List<int>(512);
+            const float outer = 36f; // 超过 28m 阴影距离，彻底封死四周杂散阳光
+
+            if (mode == 1)
+            {
+                // 圆形束光筒：外半径 36m、内圆洞半径 size，64 段平滑圆环（双面三角形防剔除）
+                const int segs = 64;
+                float rIn = Mathf.Clamp(size, 0.25f, 6.0f);
+                for (int i = 0; i < segs; i++)
+                {
+                    float a = (i / (float)segs) * Mathf.PI * 2f;
+                    float ca = Mathf.Cos(a);
+                    float sa = Mathf.Sin(a);
+                    verts.Add(new Vector3(ca * rIn, sa * rIn, 0f));
+                    verts.Add(new Vector3(ca * outer, sa * outer, 0f));
+                }
+                for (int i = 0; i < segs; i++)
+                {
+                    int next = (i + 1) % segs;
+                    int i0 = i * 2;
+                    int o0 = i * 2 + 1;
+                    int i1 = next * 2;
+                    int o1 = next * 2 + 1;
+                    AddDoubleSidedQuad(tris, i0, o0, o1, i1);
+                }
+            }
+            else if (mode == 2)
+            {
+                // 电影百叶窗：矩形外框封死四周 + 中间可调密度横条光栅（默认 12 道，支持 4~64 道自由调节）
+                float hw = Mathf.Clamp(size * 1.45f, 0.45f, 8.0f);
+                float hh = Mathf.Clamp(size * 1.35f, 0.45f, 8.0f);
+                AddFrameRects(verts, tris, outer, hw, hh);
+
+                int slatCount = Mathf.Clamp(blindsCount, 4, 64);
+                float totalH = hh * 2f;
+                float pitch = totalH / slatCount;
+                float slatHalfH = pitch * 0.28f; // ~56% 遮光片 + 44% 透光缝，高密度细条纹在软阴影下依然清晰锐利
+                for (int i = 0; i < slatCount; i++)
+                {
+                    float cy = -hh + (i + 0.5f) * pitch;
+                    AddBoxQuad(verts, tris, -hw, hw, cy - slatHalfH, cy + slatHalfH);
+                }
+            }
+            else
+            {
+                // 落日窗格：外框封死四周 + 经典 2x2 十字窗棂
+                float hw = Mathf.Clamp(size * 1.05f, 0.35f, 6.5f);
+                float hh = Mathf.Clamp(size * 1.40f, 0.45f, 8.0f);
+                AddFrameRects(verts, tris, outer, hw, hh);
+
+                float barHalf = Mathf.Max(0.035f, size * 0.055f);
+                AddBoxQuad(verts, tris, -barHalf, barHalf, -hh, hh);
+                AddBoxQuad(verts, tris, -hw, hw, -barHalf, barHalf);
+            }
+
+            mesh.Clear();
+            mesh.SetVertices(verts);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+        }
+
+        private static void AddFrameRects(List<Vector3> verts, List<int> tris, float outer, float hw, float hh)
+        {
+            // 上、下、左、右 4 块超大矩形围出中间 (2*hw x 2*hh) 透光窗口
+            AddBoxQuad(verts, tris, -outer, outer, hh, outer);
+            AddBoxQuad(verts, tris, -outer, outer, -outer, -hh);
+            AddBoxQuad(verts, tris, -outer, -hw, -hh, hh);
+            AddBoxQuad(verts, tris, hw, outer, -hh, hh);
+        }
+
+        private static void AddBoxQuad(List<Vector3> verts, List<int> tris, float x0, float x1, float y0, float y1)
+        {
+            int b = verts.Count;
+            verts.Add(new Vector3(x0, y0, 0f));
+            verts.Add(new Vector3(x1, y0, 0f));
+            verts.Add(new Vector3(x1, y1, 0f));
+            verts.Add(new Vector3(x0, y1, 0f));
+            AddDoubleSidedQuad(tris, b, b + 1, b + 2, b + 3);
+        }
+
+        private static void AddDoubleSidedQuad(List<int> tris, int a, int b, int c, int d)
+        {
+            tris.Add(a); tris.Add(b); tris.Add(c);
+            tris.Add(a); tris.Add(c); tris.Add(d);
+            tris.Add(a); tris.Add(c); tris.Add(b);
+            tris.Add(a); tris.Add(d); tris.Add(c);
+        }
+
         private static void HideAllLights()
         {
+            HideGobo();
             for (int i = 0; i < Slots.Length; i++)
             {
                 if (Slots[i].Go != null && Slots[i].Go.activeSelf) Slots[i].Go.SetActive(false);
@@ -932,10 +1402,12 @@ namespace ParaPhotoStudio
         {
             _hasLockedAnchor = false;
             LockedAnchorName = "";
+            RestoreCharacterLightingSync();
             RestoreAmbientSettingsIfNeeded();
             RestoreSunStateIfNeeded();
             RestoreBuildingShellShadows();
             RestoreUrpMainShadowBoost();
+            DestroyGobo();
             for (int i = 0; i < Slots.Length; i++)
             {
                 if (Slots[i].Go != null)
