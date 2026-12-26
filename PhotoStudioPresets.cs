@@ -63,6 +63,17 @@ namespace ParaPhotoStudio
 
         // 布光
         public float AmbientMultiplier = 1f;
+        public float ToonShadowSoftness = 0f;
+        public float OutlineWidthScale = 1f;
+        public int OutlineColorMode = 0;
+        public float OutlineColorStrength = 0.85f;
+        public bool FogEnabled = false;
+        public int FogPresetIdx = 0;
+        public StudioColorDto FogColor;
+        public float FogDensityPct = 28.0f;
+        public float FogStart = 4.0f;
+        public float FogEnd = 28.0f;
+        public float FogBrightness = 1.00f;
         public bool MainLightPassWalls = true;
         public int GoboMode;
         public float GoboSize = 1.35f;
@@ -90,7 +101,7 @@ namespace ParaPhotoStudio
         public bool UseAces = true;
         public float HbaoIntensity = 0.80f;
         public float HbaoRadius = 0.50f;
-        public float ColorBleedSat = 1.20f;
+        public float ColorBleedSat = 0.00f;
         public bool HbaoMultiBounce = true;
         public float ShadowDepth = -0.22f;
         public float BlackCrush = 0.014f;
@@ -109,6 +120,15 @@ namespace ParaPhotoStudio
         public StudioColorDto ShadowTint;
         public StudioColorDto HighlightTint;
         public float SplitBalance;
+
+        // 风格滤镜、官方/MOD 滤镜与电影画幅遮幅（向下兼容旧预设，默认全 0）
+        public int FxStyleMode;
+        public float FxStyleIntensity = 0.90f;
+        public float FxBloomGlow = 1.00f;
+        public float FxRedRange = 0.60f;
+        public ulong FxOfficialGuid;
+        public float FxOfficialIntensity = 1.00f;
+        public int FxFrameMode;
     }
 
     public sealed class PresetEntry
@@ -188,6 +208,46 @@ namespace ParaPhotoStudio
                 if (!exists) return candidate;
             }
             return prefix + DateTime.Now.ToString("HHmm");
+        }
+
+        public static PresetEntry FindExistingByName(string rawName)
+        {
+            EnsureLoaded();
+            string name = (rawName ?? "").Trim();
+            if (string.IsNullOrEmpty(name)) return null;
+            string safe = SanitizeFileName(name) + ".json";
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                PresetEntry ent = Entries[i];
+                if (ent == null) continue;
+                if (string.Equals(ent.DisplayName, name, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(Path.GetFileName(ent.FilePath), safe, StringComparison.OrdinalIgnoreCase))
+                    return ent;
+            }
+            return null;
+        }
+
+        public static bool OverwriteEntry(PresetEntry entry)
+        {
+            if (entry == null || string.IsNullOrEmpty(entry.FilePath)) return false;
+            try
+            {
+                string dir = Path.GetDirectoryName(entry.FilePath);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                StudioPresetDto dto = CaptureCurrent(entry.DisplayName);
+                string json = JsonConvert.SerializeObject(dto, Formatting.Indented);
+                File.WriteAllText(entry.FilePath, json, new UTF8Encoding(false));
+                RefreshList();
+                SetNotice(PhotoStudioI18n.T("preset_msg_overwritten") + entry.DisplayName);
+                PhotoStudioPlugin.LogBoth("[Presets] Overwritten: " + entry.FilePath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SetNotice(PhotoStudioI18n.T("preset_msg_save_err") + ex.Message);
+                PhotoStudioPlugin.LogBoth("[Presets] Overwrite err: " + ex);
+                return false;
+            }
         }
 
         public static bool SaveCurrent(string rawName)
@@ -281,6 +341,17 @@ namespace ParaPhotoStudio
             dto.RollDeg = PhotoStudioCamera.RollDeg;
 
             dto.AmbientMultiplier = PhotoStudioLights.AmbientMultiplier;
+            dto.ToonShadowSoftness = PhotoStudioLights.ToonShadowSoftness;
+            dto.OutlineWidthScale = PhotoStudioLights.OutlineWidthScale;
+            dto.OutlineColorMode = PhotoStudioLights.OutlineColorMode;
+            dto.OutlineColorStrength = PhotoStudioLights.OutlineColorStrength;
+            dto.FogEnabled = PhotoStudioLights.FogEnabled;
+            dto.FogPresetIdx = PhotoStudioLights.FogPresetIdx;
+            dto.FogColor = new StudioColorDto(PhotoStudioLights.FogColor);
+            dto.FogDensityPct = PhotoStudioLights.FogDensityPct;
+            dto.FogStart = PhotoStudioLights.FogStart;
+            dto.FogEnd = PhotoStudioLights.FogEnd;
+            dto.FogBrightness = PhotoStudioLights.FogBrightness;
             dto.MainLightPassWalls = PhotoStudioLights.MainLightPassWalls;
             dto.GoboMode = PhotoStudioLights.GoboMode;
             dto.GoboSize = PhotoStudioLights.GoboSize;
@@ -364,6 +435,14 @@ namespace ParaPhotoStudio
             dto.HighlightTint = new StudioColorDto(PhotoStudioPostFX.HighlightTint);
             dto.SplitBalance = PhotoStudioPostFX.SplitBalance;
 
+            dto.FxStyleMode = PhotoStudioFxFilters.StyleMode;
+            dto.FxStyleIntensity = PhotoStudioFxFilters.StyleIntensity;
+            dto.FxBloomGlow = PhotoStudioFxFilters.BloomGlow;
+            dto.FxRedRange = PhotoStudioFxFilters.RedRange;
+            dto.FxOfficialGuid = PhotoStudioFxFilters.IsNonDefaultOfficialActive ? PhotoStudioFxFilters.ActiveOfficialFilterGuid : 0UL;
+            dto.FxOfficialIntensity = PhotoStudioFxFilters.ActiveOfficialFilterIntensity;
+            dto.FxFrameMode = PhotoStudioFxFilters.FrameMode;
+
             return dto;
         }
 
@@ -374,6 +453,17 @@ namespace ParaPhotoStudio
             PhotoStudioCamera.RollDeg = Mathf.Clamp(dto.RollDeg, -90f, 90f);
 
             PhotoStudioLights.AmbientMultiplier = Mathf.Clamp(dto.AmbientMultiplier, 0f, 1.60f);
+            PhotoStudioLights.ToonShadowSoftness = Mathf.Clamp01(dto.ToonShadowSoftness);
+            PhotoStudioLights.OutlineWidthScale = Mathf.Clamp(dto.OutlineWidthScale > 0.001f || dto.OutlineColorMode != 0 ? dto.OutlineWidthScale : 1.0f, 0f, 5.0f);
+            PhotoStudioLights.OutlineColorMode = Mathf.Clamp(dto.OutlineColorMode, 0, PhotoStudioLights.OutlinePresetColors.Length - 1);
+            PhotoStudioLights.OutlineColorStrength = Mathf.Clamp01(dto.OutlineColorStrength > 0.001f || dto.OutlineColorMode != 0 ? dto.OutlineColorStrength : 0.85f);
+            PhotoStudioLights.FogEnabled = dto.FogEnabled;
+            PhotoStudioLights.FogPresetIdx = Mathf.Clamp(dto.FogPresetIdx, 0, PhotoStudioLights.FogPresetColors.Length - 1);
+            if (dto.FogColor != null) PhotoStudioLights.FogColor = dto.FogColor.ToColor();
+            PhotoStudioLights.FogDensityPct = Mathf.Clamp(dto.FogDensityPct > 0.01f ? dto.FogDensityPct : 28.0f, 0f, 100f);
+            PhotoStudioLights.FogStart = Mathf.Clamp(dto.FogStart > 0.1f ? dto.FogStart : 4.0f, 0.5f, 40f);
+            PhotoStudioLights.FogEnd = Mathf.Clamp(dto.FogEnd > 1f ? dto.FogEnd : 28.0f, 5f, 120f);
+            PhotoStudioLights.FogBrightness = Mathf.Clamp(dto.FogBrightness > 0.05f ? dto.FogBrightness : 1.0f, 0.20f, 1.60f);
             PhotoStudioLights.MainLightPassWalls = dto.MainLightPassWalls;
             PhotoStudioLights.GoboMode = Mathf.Clamp(dto.GoboMode, 0, 3);
             PhotoStudioLights.GoboSize = Mathf.Clamp(dto.GoboSize > 0.05f ? dto.GoboSize : 1.35f, 0.30f, 4.00f);
@@ -462,6 +552,16 @@ namespace ParaPhotoStudio
             if (dto.HighlightTint != null) PhotoStudioPostFX.HighlightTint = dto.HighlightTint.ToColor();
             PhotoStudioPostFX.SplitBalance = Mathf.Clamp(dto.SplitBalance, -80f, 80f);
 
+            PhotoStudioFxFilters.StyleMode = Mathf.Clamp(dto.FxStyleMode, 0, PhotoStudioFxFilters.MaxStyleMode);
+            PhotoStudioFxFilters.StyleIntensity = Mathf.Clamp01(dto.FxStyleIntensity > 0.001f || dto.FxStyleMode != 0 ? dto.FxStyleIntensity : 0.90f);
+            PhotoStudioFxFilters.BloomGlow = Mathf.Clamp(dto.FxBloomGlow > 0.001f || dto.FxStyleMode != 0 ? dto.FxBloomGlow : 1.00f, 0f, 2.0f);
+            PhotoStudioFxFilters.RedRange = Mathf.Clamp01(dto.FxRedRange > 0.001f || dto.FxStyleMode == 8 ? dto.FxRedRange : 0.60f);
+            if (dto.FxStyleMode == 0 && dto.FxOfficialGuid != 0UL)
+                PhotoStudioFxFilters.SetOfficialFilter(PhotoStudioPlugin.BoundPhotoUi, dto.FxOfficialGuid, dto.FxOfficialIntensity > 0.01f ? dto.FxOfficialIntensity : 1.0f);
+            else if (PhotoStudioPlugin.BoundPhotoUi != null)
+                PhotoStudioFxFilters.SetOfficialFilter(PhotoStudioPlugin.BoundPhotoUi, PhotoStudioFxFilters.DefaultOfficialGuid, 1.0f);
+            PhotoStudioFxFilters.FrameMode = Mathf.Clamp(dto.FxFrameMode, 0, PhotoStudioFxFilters.MaxFrameMode);
+
             if (dto.DofEnabled) PhotoStudioPlugin.DisableOfficialDoFIfNeeded();
         }
 
@@ -483,10 +583,10 @@ namespace ParaPhotoStudio
             return string.IsNullOrEmpty(res) ? "preset" : res;
         }
 
-        private static void SetNotice(string msg)
+        public static void SetNotice(string msg)
         {
             LastNotice = msg;
-            NoticeUntil = Time.unscaledTime + 3.2f;
+            NoticeUntil = Time.unscaledTime + 3.5f;
         }
     }
 }

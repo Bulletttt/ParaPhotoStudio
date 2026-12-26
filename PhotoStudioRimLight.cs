@@ -214,6 +214,20 @@ namespace ParaPhotoStudio
                 if (Shells.Count > 0) DestroyAll();
                 return;
             }
+            if (PhotoStudioPlugin.CompareOriginalActive)
+            {
+                foreach (var kv in Shells)
+                {
+                    if (kv.Value != null && kv.Value.Mr != null && kv.Value.Mr.enabled)
+                        kv.Value.Mr.enabled = false;
+                }
+                return;
+            }
+            foreach (var kv in Shells)
+            {
+                if (kv.Value != null && kv.Value.Mr != null && !kv.Value.Mr.enabled)
+                    kv.Value.Mr.enabled = true;
+            }
 
             try
             {

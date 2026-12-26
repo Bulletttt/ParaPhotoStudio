@@ -47,6 +47,117 @@ namespace ParaPhotoStudio
         private static readonly Dictionary<ulong, CharPlacementState> StatesByChar
             = new Dictionary<ulong, CharPlacementState>();
 
+        // 双人联动绑定（绑定后挪动 X/Y/Z 或水平转身时，另一位同伴刚体同步移动与绕点旋转，保持双人合拍姿势丝毫不散！）
+        public static ulong BoundGuidA = 0UL;
+        public static ulong BoundGuidB = 0UL;
+
+        public static bool HasBoundPair
+        {
+            get { return BoundGuidA != 0UL && BoundGuidB != 0UL && BoundGuidA != BoundGuidB; }
+        }
+
+        public static bool IsBound(ulong charGuid)
+        {
+            return HasBoundPair && charGuid != 0UL && (charGuid == BoundGuidA || charGuid == BoundGuidB);
+        }
+
+        public static bool IsPairBound(ulong guidA, ulong guidB)
+        {
+            if (!HasBoundPair || guidA == 0UL || guidB == 0UL || guidA == guidB) return false;
+            return (BoundGuidA == guidA && BoundGuidB == guidB) || (BoundGuidA == guidB && BoundGuidB == guidA);
+        }
+
+        public static ulong GetBoundPartner(ulong charGuid)
+        {
+            if (!HasBoundPair || charGuid == 0UL) return 0UL;
+            if (charGuid == BoundGuidA) return BoundGuidB;
+            if (charGuid == BoundGuidB) return BoundGuidA;
+            return 0UL;
+        }
+
+        public static void BindPair(ulong guidA, ulong guidB)
+        {
+            if (guidA == 0UL || guidB == 0UL || guidA == guidB) return;
+            BoundGuidA = guidA;
+            BoundGuidB = guidB;
+            try
+            {
+                CharacterManager cm = CharacterManager.Instance;
+                if (cm != null && cm.PhotoModeDuplicatedCharacterVisuals != null)
+                {
+                    CharacterVisual visA;
+                    if (cm.PhotoModeDuplicatedCharacterVisuals.TryGetValue(guidA, out visA) && visA != null)
+                        GetOrCreateState(guidA, visA);
+                    CharacterVisual visB;
+                    if (cm.PhotoModeDuplicatedCharacterVisuals.TryGetValue(guidB, out visB) && visB != null)
+                        GetOrCreateState(guidB, visB);
+                }
+            }
+            catch { }
+        }
+
+        public static void UnbindPair()
+        {
+            BoundGuidA = 0UL;
+            BoundGuidB = 0UL;
+        }
+
+        private static ulong FindGuidForState(CharPlacementState st)
+        {
+            if (st == null) return 0UL;
+            foreach (var kv in StatesByChar)
+            {
+                if (kv.Value == st) return kv.Key;
+            }
+            return 0UL;
+        }
+
+        // 将主动移动/旋转角色的刚体变换同步传递给已绑定同伴（支持三轴平移 + 绕主动角色锚点水平公转与自转！）
+        private static void PropagatePairDelta(ulong moverGuid, Vector3 oldAnchorM, Vector3 newAnchorM, float deltaYawDeg)
+        {
+            ulong partnerGuid = GetBoundPartner(moverGuid);
+            if (partnerGuid == 0UL) return;
+
+            CharPlacementState stP;
+            if (!StatesByChar.TryGetValue(partnerGuid, out stP) || stP == null || !stP.HasBase || stP.BoundVisual == null)
+            {
+                try
+                {
+                    CharacterManager cm = CharacterManager.Instance;
+                    CharacterVisual visP;
+                    if (cm != null && cm.PhotoModeDuplicatedCharacterVisuals != null
+                        && cm.PhotoModeDuplicatedCharacterVisuals.TryGetValue(partnerGuid, out visP) && visP != null)
+                    {
+                        stP = GetOrCreateState(partnerGuid, visP);
+                    }
+                }
+                catch { }
+            }
+            if (stP == null || !stP.HasBase || stP.BoundVisual == null) return;
+
+            Vector3 deltaPos = newAnchorM - oldAnchorM;
+            bool hasYaw = Mathf.Abs(deltaYawDeg) > 0.0001f;
+            if (!hasYaw)
+            {
+                if (deltaPos.sqrMagnitude < 1e-10f) return;
+                stP.WorldPosOffset += deltaPos;
+                stP.FineAnchorPos += deltaPos;
+            }
+            else
+            {
+                Vector3 oldAnchorP = stP.BasePosition + stP.WorldPosOffset;
+                Vector3 rel = oldAnchorP - oldAnchorM;
+                Quaternion qYaw = Quaternion.AngleAxis(deltaYawDeg, Vector3.up);
+                Vector3 newAnchorP = newAnchorM + (qYaw * rel);
+                stP.WorldPosOffset = newAnchorP - stP.BasePosition;
+                stP.YawOffsetDeg = Wrap180(stP.YawOffsetDeg + deltaYawDeg);
+                stP.FineAnchorPos = stP.WorldPosOffset;
+            }
+            stP.HasFineAnchor = true;
+            stP.Modified = true;
+            ApplySingle(stP);
+        }
+
         // 3D 屏幕坐标轴拖拽状态
         private static int _dragAxis = -1; // 0 = X(红), 1 = Y(绿), 2 = Z(蓝)
         private static ulong _dragCharGuid = 0UL;
@@ -63,6 +174,7 @@ namespace ParaPhotoStudio
         {
             LastError = "";
             CancelGizmoDrag();
+            UnbindPair();
         }
 
         public static void CancelGizmoDrag()
@@ -203,12 +315,33 @@ namespace ParaPhotoStudio
         public static void ApplyDisplayAxisDelta(Camera cam, CharPlacementState st, int axis, float delta)
         {
             if (st == null || Mathf.Abs(delta) < 0.00001f) return;
+            Vector3 oldAnchor = st.BasePosition + st.WorldPosOffset;
             Vector3 br, bu, bf;
             ComputeBasis(cam, st, out br, out bu, out bf);
             Vector3 dir = (axis == 0) ? br : (axis == 1 ? bu : bf);
             st.WorldPosOffset += dir * delta;
             st.Modified = true;
             ApplySingle(st);
+            ulong moverGuid = FindGuidForState(st);
+            if (moverGuid != 0UL)
+                PropagatePairDelta(moverGuid, oldAnchor, st.BasePosition + st.WorldPosOffset, 0f);
+        }
+
+        public static void SetYaw(ulong charGuid, CharacterVisual vis, float newYawDeg)
+        {
+            CharPlacementState st = GetOrCreateState(charGuid, vis);
+            if (st == null) return;
+            float oldYaw = st.YawOffsetDeg;
+            float wrapped = Wrap180(newYawDeg);
+            float dYaw = Wrap180(wrapped - oldYaw);
+            st.YawOffsetDeg = wrapped;
+            st.Modified = true;
+            ApplySingle(st);
+            if (Mathf.Abs(dYaw) > 0.0001f)
+            {
+                Vector3 anchor = st.BasePosition + st.WorldPosOffset;
+                PropagatePairDelta(charGuid, anchor, anchor, dYaw);
+            }
         }
 
         public static void NudgeAxis(Camera cam, ulong charGuid, CharacterVisual vis, int axis, float meters)
@@ -222,11 +355,21 @@ namespace ParaPhotoStudio
         {
             CharPlacementState st = GetOrCreateState(charGuid, vis);
             if (st == null) return;
+            float oldYaw = st.YawOffsetDeg;
             if (rotAxis == 0) st.YawOffsetDeg = Wrap180(st.YawOffsetDeg + deltaDeg);
             else if (rotAxis == 1) st.PitchOffsetDeg = Mathf.Clamp(st.PitchOffsetDeg + deltaDeg, -90f, 90f);
             else st.RollOffsetDeg = Mathf.Clamp(st.RollOffsetDeg + deltaDeg, -90f, 90f);
             st.Modified = true;
             ApplySingle(st);
+            if (rotAxis == 0)
+            {
+                float dYaw = Wrap180(st.YawOffsetDeg - oldYaw);
+                if (Mathf.Abs(dYaw) > 0.0001f)
+                {
+                    Vector3 anchor = st.BasePosition + st.WorldPosOffset;
+                    PropagatePairDelta(charGuid, anchor, anchor, dYaw);
+                }
+            }
         }
 
         public static void FaceCamera(Camera cam, ulong charGuid, CharacterVisual vis, bool backToCamera)
@@ -246,10 +389,14 @@ namespace ParaPhotoStudio
             if (baseFwd.sqrMagnitude < 0.0001f) baseFwd = Vector3.forward;
             baseFwd.Normalize();
 
+            float oldYaw = st.YawOffsetDeg;
             float angle = Vector3.SignedAngle(baseFwd, targetFwd, Vector3.up);
             st.YawOffsetDeg = Wrap180(angle);
             st.Modified = true;
             ApplySingle(st);
+            float dYaw = Wrap180(st.YawOffsetDeg - oldYaw);
+            if (Mathf.Abs(dYaw) > 0.0001f)
+                PropagatePairDelta(charGuid, charPos, charPos, dYaw);
         }
 
         public static void MoveInFrontOfCamera(Camera cam, ulong charGuid, CharacterVisual vis)
@@ -258,6 +405,7 @@ namespace ParaPhotoStudio
             CharPlacementState st = GetOrCreateState(charGuid, vis);
             if (st == null) return;
 
+            Vector3 oldAnchor = st.BasePosition + st.WorldPosOffset;
             Vector3 cf = cam.transform.forward;
             cf.y = 0f;
             if (cf.sqrMagnitude < 0.0001f) cf = Vector3.forward;
@@ -272,6 +420,7 @@ namespace ParaPhotoStudio
             st.HasFineAnchor = true;
             st.Modified = true;
             ApplySingle(st);
+            PropagatePairDelta(charGuid, oldAnchor, st.BasePosition + st.WorldPosOffset, 0f);
             FaceCamera(cam, charGuid, vis, false);
         }
 
@@ -327,6 +476,7 @@ namespace ParaPhotoStudio
                 target.transform.rotation = st.BaseRotation;
             }
             if (_dragCharGuid == charGuid) CancelGizmoDrag();
+            if (IsBound(charGuid)) UnbindPair();
         }
 
         public static void ApplyAll()
@@ -335,6 +485,9 @@ namespace ParaPhotoStudio
             try
             {
                 Transform vanillaActiveTr = GetVanillaDraggingTransform();
+                ulong draggedGuid = 0UL;
+                Vector3 draggedOldAnchor = Vector3.zero;
+                Vector3 draggedNewAnchor = Vector3.zero;
                 foreach (var kv in StatesByChar)
                 {
                     CharPlacementState st = kv.Value;
@@ -342,15 +495,20 @@ namespace ParaPhotoStudio
                     // 若用户主动关闭了「防误拖」并正在用原版拖人，则顺从原版位置并同步吸收，避免拉扯打架
                     if (vanillaActiveTr != null && st.BoundVisual.transform == vanillaActiveTr)
                     {
+                        draggedGuid = kv.Key;
+                        draggedOldAnchor = st.BasePosition + st.WorldPosOffset;
                         st.WorldPosOffset = st.BoundVisual.transform.position - st.BasePosition;
                         st.FineAnchorPos = st.WorldPosOffset;
                         st.HasFineAnchor = true;
                         st.Modified = true;
+                        draggedNewAnchor = st.BasePosition + st.WorldPosOffset;
                         continue;
                     }
                     if (!st.Modified) continue;
                     ApplySingle(st);
                 }
+                if (draggedGuid != 0UL)
+                    PropagatePairDelta(draggedGuid, draggedOldAnchor, draggedNewAnchor, 0f);
             }
             catch (Exception ex)
             {
@@ -410,6 +568,7 @@ namespace ParaPhotoStudio
         public static void RestoreAll()
         {
             CancelGizmoDrag();
+            UnbindPair();
             try
             {
                 foreach (var kv in StatesByChar)
@@ -442,17 +601,22 @@ namespace ParaPhotoStudio
             Event e = Event.current;
             if (e == null) return;
 
+            if (_dragAxis >= 0 && _dragCharGuid != charGuid)
+                CancelGizmoDrag();
+
             // 正在拖拽某条轴
             if (_dragAxis >= 0 && _dragCharGuid == charGuid)
             {
                 if (e.type == EventType.MouseDrag && e.button == 0)
                 {
+                    Vector3 oldAnchor = st.BasePosition + st.WorldPosOffset;
                     float deltaPx = Vector2.Dot(e.mousePosition - _dragStartMouse, _dragScreenDir);
                     float scale = FineMode ? 0.25f : 1.0f;
                     _dragDeltaMeters = (deltaPx / Mathf.Max(25f, _dragPxPerMeter)) * scale;
                     st.WorldPosOffset = _dragStartOffset + _dragWorldDir * _dragDeltaMeters;
                     st.Modified = true;
                     ApplySingle(st);
+                    PropagatePairDelta(charGuid, oldAnchor, st.BasePosition + st.WorldPosOffset, 0f);
                     e.Use();
                 }
                 else if (e.type == EventType.MouseUp || !Input.GetMouseButton(0))

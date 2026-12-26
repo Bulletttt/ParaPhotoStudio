@@ -44,6 +44,71 @@ namespace ParaPhotoStudio
     public static class PhotoStudioLights
     {
         public static float AmbientMultiplier = 1.0f;  // 0.04 ~ 1.60（压低环境光才能凸显阴影层次！）
+        public static float ToonShadowSoftness = 0.0f; // 0.0 ~ 1.0（独立柔化角色卡通硬边明暗与颈部/鼻翼折面截断线！）
+
+        // 角色描边自由定制（支持 0% 无描边柔和 CG 感，或最高 500% 漫画粗线稿与彩色线稿，退出 100% 还原）
+        public static float OutlineWidthScale = 1.0f;    // 0.0 ~ 5.0（1.0 = 当前原样, 0.0 = 彻底关闭描边）
+        public static int OutlineColorMode = 0;          // 0=原版, 1=纯黑, 2=暖棕, 3=暗红棕, 4=冷灰蓝, 5=柔粉棕, 6=象牙白
+        public static float OutlineColorStrength = 0.85f;// 0.0 ~ 1.0
+        public static readonly Color[] OutlinePresetColors = new Color[]
+        {
+            new Color(0.08f, 0.08f, 0.09f, 1f), // 0 占位(原版)
+            new Color(0.03f, 0.03f, 0.04f, 1f), // 1 纯黑
+            new Color(0.32f, 0.21f, 0.16f, 1f), // 2 暖棕（日系插画彩线感）
+            new Color(0.36f, 0.14f, 0.16f, 1f), // 3 暗红棕（唯美红茶线稿）
+            new Color(0.22f, 0.29f, 0.38f, 1f), // 4 冷灰蓝（清冷氛围线）
+            new Color(0.46f, 0.28f, 0.30f, 1f), // 5 柔粉棕（蜜桃柔光人像）
+            new Color(0.86f, 0.84f, 0.82f, 1f)  // 6 象牙白（轻盈反白线）
+        };
+
+        // 真 3D 远景氛围雾（保留引擎原生指数雾模式并挂钩 UpdateSkybox + UpdateFreeCamera，纯色/图片幕布时自动避让）
+        public static bool FogEnabled = false;
+        public static int FogPresetIdx = 0;              // 0=晨雾白, 1=落日金雾, 2=森系青雾, 3=暗夜蓝雾, 4=霓虹紫雾
+        public static Color FogColor = new Color(0.86f, 0.90f, 0.94f, 1f);
+        public static float FogDensityPct = 28.0f;       // 0 ~ 100%（非线性平滑映射到引擎原生指数雾密度，前景清晰、远景自然柔化）
+        public static float FogStart = 4.0f;             // 兼容旧预设保留字段
+        public static float FogEnd = 28.0f;              // 兼容旧预设保留字段
+        public static float FogBrightness = 1.00f;       // 0.20 ~ 1.60
+        public static readonly Color[] FogPresetColors = new Color[]
+        {
+            new Color(0.86f, 0.90f, 0.94f, 1f), // 0 晨雾白
+            new Color(0.98f, 0.78f, 0.52f, 1f), // 1 落日金雾
+            new Color(0.62f, 0.78f, 0.74f, 1f), // 2 森系青雾
+            new Color(0.14f, 0.22f, 0.36f, 1f), // 3 暗夜蓝雾
+            new Color(0.42f, 0.24f, 0.56f, 1f)  // 4 霓虹紫雾
+        };
+
+        public static bool OutlineAnyCustom
+        {
+            get { return Mathf.Abs(OutlineWidthScale - 1.0f) > 0.01f || (OutlineColorMode != 0 && OutlineColorStrength > 0.01f); }
+        }
+
+        public static void ApplyFogPreset(int idx)
+        {
+            if (idx < 0 || idx >= FogPresetColors.Length) return;
+            FogPresetIdx = idx;
+            FogColor = FogPresetColors[idx];
+            FogEnabled = true;
+        }
+
+        public static void ResetOutline()
+        {
+            OutlineWidthScale = 1.0f;
+            OutlineColorMode = 0;
+            OutlineColorStrength = 0.85f;
+        }
+
+        public static void ResetFog()
+        {
+            FogEnabled = false;
+            FogPresetIdx = 0;
+            FogColor = FogPresetColors[0];
+            FogDensityPct = 28.0f;
+            FogStart = 4.0f;
+            FogEnd = 28.0f;
+            FogBrightness = 1.00f;
+            RestoreFogIfNeeded();
+        }
         public static bool ShowGizmos = true;          // 2077 同款 3D 灯光道具球（Ctrl+H 与拍照自动隐身）
         public static bool MainLightPassWalls = true;  // 室内真阴影：临时让屋顶/墙体透光不遮挡主光，保留人物与家具真阴影！
 
@@ -226,7 +291,17 @@ namespace ParaPhotoStudio
             public Color OrigShadowColor;
             public bool HasOutlineColor;
             public Color OrigOutlineColor;
+            public bool HasOutlineWidth;
+            public float OrigOutlineWidth;
         }
+
+        private static bool _hasSavedFog = false;
+        private static bool _origFogEnabled = false;
+        private static FogMode _origFogMode = FogMode.Linear;
+        private static Color _origFogColor = Color.gray;
+        private static float _origFogStart = 0f;
+        private static float _origFogEnd = 300f;
+        private static float _origFogDensity = 0.01f;
 
         private static readonly Dictionary<int, ToonCharMatBackup> _toonMatBackups = new Dictionary<int, ToonCharMatBackup>();
         private static bool _loggedToonSync = false;
@@ -279,14 +354,14 @@ namespace ParaPhotoStudio
 
                 // 影棚级近景阴影级联收紧：
                 // dist=28m + 4级联 (Cascade 0 覆盖 0~6.16m，整个人物与前景独享同一张无缝 2048x2048 贴图，绝不出现级联分界横线！)
-                // 同时按纹素尺寸缩放 shadowNormalBias=1.15f（≈3.2mm），消除低模腿部/手臂的三角面自阴影“接线感”！
+                // 同时按纹素尺寸温和设置 shadowNormalBias=0.60f（兼顾去低模自阴影条纹，又不把纤细手臂/腰部影子削成火柴棍）
                 if (urp.mainLightShadowmapResolution < 4096) urp.mainLightShadowmapResolution = 4096;
                 urp.shadowDistance = Mathf.Min(_origShadowDist > 1f ? _origShadowDist : 100f, 28f);
                 urp.shadowCascadeCount = 4;
                 urp.cascade4Split = new Vector3(0.22f, 0.45f, 0.72f);
                 urp.cascadeBorder = 0.25f;
-                urp.shadowDepthBias = 0.025f;
-                urp.shadowNormalBias = 1.15f;
+                urp.shadowDepthBias = 0.03f;
+                urp.shadowNormalBias = 0.60f;
                 if (FiSoftShadows != null) FiSoftShadows.SetValue(urp, true);
                 if (FiSoftQuality != null) FiSoftQuality.SetValue(urp, SoftShadowQuality.High);
 
@@ -381,11 +456,12 @@ namespace ParaPhotoStudio
                     PhotoStudioPlugin.LogBoth("[Lights] Indoor Studio Shadow Bypass ON! walls/ceilings bypassed=" + BypassedShellCount + " (characters & furniture keep casting shadows!)");
                 }
 
-                // 每帧保持关闭，防止游戏切换墙体可见性时重新写回
+                // 每帧保持关闭，防止游戏切换墙体可见性时重新写回（严禁覆盖 ShadowsOnly，否则会把隐藏天花板变成悬空黑板！）
                 for (int i = 0; i < CachedShellRenderers.Count; i++)
                 {
                     MeshRenderer mr = CachedShellRenderers[i];
-                    if (mr != null && mr.shadowCastingMode != ShadowCastingMode.Off)
+                    if (mr != null && mr.shadowCastingMode != ShadowCastingMode.Off
+                        && mr.shadowCastingMode != ShadowCastingMode.ShadowsOnly)
                         mr.shadowCastingMode = ShadowCastingMode.Off;
                 }
             }
@@ -398,6 +474,7 @@ namespace ParaPhotoStudio
         private static void CollectShellRenderer(MeshRenderer mr)
         {
             if (mr == null) return;
+            if (mr.shadowCastingMode == ShadowCastingMode.ShadowsOnly) return;
             if (SavedShellShadows.ContainsKey(mr)) return;
             SavedShellShadows[mr] = mr.shadowCastingMode;
             CachedShellRenderers.Add(mr);
@@ -434,6 +511,7 @@ namespace ParaPhotoStudio
                     Slots[i].PanZ = 0f;
                 }
                 AmbientMultiplier = 1.0f;
+                ToonShadowSoftness = 0.0f;
                 GoboMode = 0;
                 GoboSize = 1.35f;
                 GoboBlindsCount = 12f;
@@ -531,6 +609,19 @@ namespace ParaPhotoStudio
                 MainSunOverrideActive = false;
                 ActivePointSpotCount = 0;
                 DestroyAllLights();
+                return;
+            }
+
+            if (PhotoStudioPlugin.CompareOriginalActive)
+            {
+                MainSunOverrideActive = false;
+                ActivePointSpotCount = 0;
+                HideAllLights();
+                UpdateBuildingShellShadowBypass(false);
+                RestoreSunStateIfNeeded();
+                RestoreCharacterLightingSync();
+                RestoreAmbientSettingsIfNeeded();
+                RestoreFogIfNeeded();
                 return;
             }
 
@@ -647,7 +738,7 @@ namespace ParaPhotoStudio
 
                 UpdateBuildingShellShadowBypass(needShellBypass);
                 ActivePointSpotCount = extraActive;
-                ApplyMainSunOverride();
+                ApplyMainSunOverride(false);
                 ApplyCharacterLightingSync();
 
                 if (anyEnabled && !_loggedDiagThisSession)
@@ -663,7 +754,7 @@ namespace ParaPhotoStudio
             }
         }
 
-        private static void RestoreSunStateIfNeeded()
+        internal static void RestoreSunStateIfNeeded()
         {
             if (_hasSavedSunState && _savedSunLight != null)
             {
@@ -680,6 +771,11 @@ namespace ParaPhotoStudio
         }
 
         public static void ApplyMainSunOverride()
+        {
+            ApplyMainSunOverride(true);
+        }
+
+        public static void ApplyMainSunOverride(bool allowDimOnlyScale)
         {
             if (!PhotoStudioPlugin.InPhotoMode)
             {
@@ -731,6 +827,7 @@ namespace ParaPhotoStudio
                 if (sunSlot == null && !dimOnly)
                 {
                     MainSunOverrideActive = false;
+                    HideGobo();
                     RestoreSunStateIfNeeded();
                     BoostSunLightSoftShadows(primary.Light);
                     return;
@@ -776,8 +873,8 @@ namespace ParaPhotoStudio
                     primary.Light.intensity = Mathf.Clamp(sunSlot.Intensity * 0.45f, 0f, 6.75f);
                     primary.Light.shadows = sunSlot.CastShadows ? LightShadows.Soft : LightShadows.None;
                     primary.Light.shadowStrength = sunSlot.CastShadows ? Mathf.Clamp01(sunSlot.ShadowStrength) : 0f;
-                    primary.Light.shadowBias = 0.025f;
-                    primary.Light.shadowNormalBias = 1.15f;
+                    primary.Light.shadowBias = 0.03f;
+                    primary.Light.shadowNormalBias = 0.60f;
                     UpdateStarOrbit.MainLightDirection = lt.forward;
 
                     // 同步给游戏主光屏幕角度变量（兼容 Paralives 卡通材质高光）
@@ -806,19 +903,18 @@ namespace ParaPhotoStudio
                     HideGobo();
                     RestoreSunStateIfNeeded();
                     BoostSunLightSoftShadows(primary.Light);
-                    float k = Mathf.Clamp(AmbientMultiplier, 0.04f, 1.6f);
-                    float sunK = k < 1f ? (k * k * 0.5f) : k;
-                    for (int i = 0; i < am.StarVisuals.Count; i++)
+                    if (allowDimOnlyScale)
                     {
-                        StarVisual sv = am.StarVisuals[i];
-                        if (sv != null && sv.Light != null)
-                            sv.Light.intensity *= sunK;
+                        float k = Mathf.Clamp(AmbientMultiplier, 0.04f, 1.6f);
+                        float sunK = k < 1f ? (k * k * 0.5f) : k;
+                        for (int i = 0; i < am.StarVisuals.Count; i++)
+                        {
+                            StarVisual sv = am.StarVisuals[i];
+                            if (sv != null && sv.Light != null)
+                                sv.Light.intensity *= sunK;
+                        }
                     }
                     MainSunOverrideActive = false;
-                }
-                else
-                {
-                    HideGobo();
                 }
             }
             catch (Exception ex)
@@ -844,7 +940,7 @@ namespace ParaPhotoStudio
 
         public static void ApplyAmbientOverride()
         {
-            if (!PhotoStudioPlugin.InPhotoMode || Mathf.Abs(AmbientMultiplier - 1.0f) <= 0.01f)
+            if (!PhotoStudioPlugin.InPhotoMode || PhotoStudioPlugin.CompareOriginalActive || Mathf.Abs(AmbientMultiplier - 1.0f) <= 0.01f)
             {
                 RestoreAmbientSettingsIfNeeded();
                 return;
@@ -880,6 +976,70 @@ namespace ParaPhotoStudio
             catch { }
         }
 
+        public static void RestoreFogIfNeeded()
+        {
+            if (!_hasSavedFog) return;
+            try
+            {
+                RenderSettings.fog = _origFogEnabled;
+                RenderSettings.fogMode = _origFogMode;
+                RenderSettings.fogColor = _origFogColor;
+                RenderSettings.fogStartDistance = _origFogStart;
+                RenderSettings.fogEndDistance = _origFogEnd;
+                RenderSettings.fogDensity = _origFogDensity;
+            }
+            catch { }
+            _hasSavedFog = false;
+        }
+
+        public static void ApplyFogOverride()
+        {
+            bool wantFog = PhotoStudioPlugin.InPhotoMode
+                && FogEnabled
+                && !PhotoStudioPlugin.CompareOriginalActive
+                && !PhotoStudioBackdrop.BackdropEnabled
+                && !PhotoStudioBackdrop.TempCutoutIsolationActive;
+
+            if (!wantFog)
+            {
+                RestoreFogIfNeeded();
+                return;
+            }
+
+            try
+            {
+                if (!_hasSavedFog)
+                {
+                    _origFogEnabled = RenderSettings.fog;
+                    _origFogMode = RenderSettings.fogMode;
+                    _origFogColor = RenderSettings.fogColor;
+                    _origFogStart = RenderSettings.fogStartDistance;
+                    _origFogEnd = RenderSettings.fogEndDistance;
+                    _origFogDensity = RenderSettings.fogDensity;
+                    _hasSavedFog = true;
+                }
+
+                float br = Mathf.Clamp(FogBrightness, 0.20f, 1.60f);
+                Color fc = new Color(
+                    Mathf.Clamp01(FogColor.r * br),
+                    Mathf.Clamp01(FogColor.g * br),
+                    Mathf.Clamp01(FogColor.b * br),
+                    1f);
+
+                // Paralives 全场景着色器均以指数雾模式编译，必须保持原版 FogMode 仅调 fogDensity 与 fogColor，切勿强改 FogMode.Linear！
+                FogMode mode = _origFogMode == FogMode.Linear ? FogMode.ExponentialSquared : _origFogMode;
+                float t = Mathf.Clamp01(FogDensityPct / 100f);
+                float maxDens = (mode == FogMode.Exponential) ? 0.065f : 0.048f;
+                float dens = t <= 0.001f ? 0.0002f : (0.0015f + t * t * maxDens);
+
+                RenderSettings.fog = true;
+                RenderSettings.fogMode = mode;
+                RenderSettings.fogColor = fc;
+                RenderSettings.fogDensity = dens;
+            }
+            catch { }
+        }
+
         public static void RestoreCharacterLightingSync()
         {
             if (_toonMatBackups.Count == 0) return;
@@ -899,6 +1059,7 @@ namespace ParaPhotoStudio
                     if (bak.HasShadowPosOffset) bak.Mat.SetFloat("_ReceiveShadowMappingPosOffset", bak.OrigShadowPosOffset);
                     if (bak.HasShadowColor) bak.Mat.SetColor("_ShadowMapColor", bak.OrigShadowColor);
                     if (bak.HasOutlineColor) bak.Mat.SetColor("_OutlineColor", bak.OrigOutlineColor);
+                    if (bak.HasOutlineWidth) bak.Mat.SetFloat("_OutlineWidth", bak.OrigOutlineWidth);
                 }
                 catch { }
             }
@@ -908,7 +1069,7 @@ namespace ParaPhotoStudio
 
         private static void ApplyCharacterLightingSync()
         {
-            if (!PhotoStudioPlugin.InPhotoMode)
+            if (!PhotoStudioPlugin.InPhotoMode || PhotoStudioPlugin.CompareOriginalActive)
             {
                 RestoreCharacterLightingSync();
                 return;
@@ -925,10 +1086,13 @@ namespace ParaPhotoStudio
             }
 
             float k = Mathf.Clamp(AmbientMultiplier, 0f, 1.60f);
+            float softUser = Mathf.Clamp01(ToonShadowSoftness);
             bool needAmbient = Mathf.Abs(k - 1.0f) > 0.005f;
             bool needShadow = (sunSlot != null && sunSlot.CastShadows);
+            bool needToonSoft = softUser > 0.005f;
+            bool needOutline = OutlineAnyCustom;
 
-            if (!needAmbient && !needShadow)
+            if (!needAmbient && !needShadow && !needToonSoft && !needOutline)
             {
                 if (_toonMatBackups.Count > 0) RestoreCharacterLightingSync();
                 return;
@@ -945,8 +1109,8 @@ namespace ParaPhotoStudio
                 float indMultScale = k <= 1.0f ? k : Mathf.Lerp(1.0f, k, 0.50f);
                 // 压低自发光后同步补偿直射光亮度（最高 +52%），让受光面与亮条纹保持通透暖金而不发灰闷！
                 float directBoost = 1.0f + dimFactor * 0.52f;
-                // 柔化低模脸部法线卡通硬边，消掉眼窝/鼻翼/嘴角的莫名灰斑，同时完整保留 4K 百叶窗/束光筒真阴影
-                float cleanFaceStrength = Mathf.Max(dimFactor, goboActive ? 0.92f : (needShadow ? 0.55f : 0f));
+                // 柔化低模脸部/颈部法线卡通硬边，消掉脖子根/眼窝/鼻翼的生硬截断线，同时完整保留 4K 百叶窗/束光筒真阴影
+                float cleanFaceStrength = Mathf.Max(Mathf.Max(dimFactor, softUser), goboActive ? 0.92f : (needShadow ? 0.55f : 0f));
                 float shadowColScale = Mathf.Clamp01(k);
                 float outlineScale = k < 1.0f ? Mathf.Lerp(0.18f, 1.0f, k) : 1.0f;
 
@@ -974,7 +1138,9 @@ namespace ParaPhotoStudio
                             if (m == null || m.shader == null) continue;
                             bool hasIndMin = m.HasProperty("_IndirectLightMinColor");
                             bool hasRecv = m.HasProperty("_ReceiveShadowMappingAmount");
-                            if (!hasIndMin && !hasRecv) continue;
+                            bool hasOutW = m.HasProperty("_OutlineWidth");
+                            bool hasOutC = m.HasProperty("_OutlineColor");
+                            if (!hasIndMin && !hasRecv && !hasOutW && !hasOutC) continue;
 
                             int id = m.GetInstanceID();
                             ToonCharMatBackup bak;
@@ -1002,7 +1168,9 @@ namespace ParaPhotoStudio
                                     HasShadowColor = m.HasProperty("_ShadowMapColor"),
                                     OrigShadowColor = m.HasProperty("_ShadowMapColor") ? m.GetColor("_ShadowMapColor") : Color.white,
                                     HasOutlineColor = m.HasProperty("_OutlineColor"),
-                                    OrigOutlineColor = m.HasProperty("_OutlineColor") ? m.GetColor("_OutlineColor") : Color.gray
+                                    OrigOutlineColor = m.HasProperty("_OutlineColor") ? m.GetColor("_OutlineColor") : Color.gray,
+                                    HasOutlineWidth = m.HasProperty("_OutlineWidth"),
+                                    OrigOutlineWidth = m.HasProperty("_OutlineWidth") ? m.GetFloat("_OutlineWidth") : 0f
                                 };
                                 _toonMatBackups[id] = bak;
                             }
@@ -1023,21 +1191,31 @@ namespace ParaPhotoStudio
                                 m.SetFloat("_DirectLightMultiplier", bak.OrigDirectMult * directBoost);
 
                             if (bak.HasCelMid)
-                                m.SetFloat("_CelShadeMidPoint", Mathf.Lerp(bak.OrigCelMid, -0.48f, cleanFaceStrength));
+                            {
+                                float baseMid = Mathf.Lerp(bak.OrigCelMid, -0.48f, cleanFaceStrength);
+                                float userMid = Mathf.Lerp(bak.OrigCelMid, -0.58f, softUser);
+                                m.SetFloat("_CelShadeMidPoint", Mathf.Min(baseMid, userMid));
+                            }
                             if (bak.HasCelSoft)
-                                m.SetFloat("_CelShadeSoftness", Mathf.Lerp(bak.OrigCelSoft, 0.52f, cleanFaceStrength));
+                            {
+                                float baseSoft = Mathf.Lerp(bak.OrigCelSoft, 0.52f, cleanFaceStrength);
+                                float userSoft = Mathf.Lerp(bak.OrigCelSoft, 0.90f, softUser);
+                                m.SetFloat("_CelShadeSoftness", Mathf.Max(baseSoft, userSoft));
+                            }
 
                             if (bak.HasReceiveShadow)
                             {
                                 float targetRecv = needShadow
                                     ? Mathf.Clamp01(sunSlot.ShadowStrength)
                                     : (k < 1.0f ? Mathf.Lerp(0.90f, bak.OrigReceiveShadow, k) : bak.OrigReceiveShadow);
+                                if (!needShadow && softUser > 0.005f)
+                                    targetRecv = Mathf.Lerp(targetRecv, targetRecv * 0.55f, softUser);
                                 m.SetFloat("_ReceiveShadowMappingAmount", targetRecv);
                             }
                             if (bak.HasShadowPosOffset)
                             {
-                                // 适度前推阴影采样点跳过贴脸刘海/镜框/低模眼窝自阴影，同时 5m 外的百叶窗与束光筒依然 100% 锐利！
-                                float addOff = goboActive ? 0.065f : (needShadow ? 0.035f * cleanFaceStrength : 0.0f);
+                                // 适度前推阴影采样点跳过贴脸刘海/下巴/颈部折面自阴影硬边，同时 5m 外的百叶窗与束光筒依然 100% 锐利！
+                                float addOff = goboActive ? 0.065f : Mathf.Max(needShadow ? 0.035f * cleanFaceStrength : 0.0f, 0.042f * softUser);
                                 m.SetFloat("_ReceiveShadowMappingPosOffset", bak.OrigShadowPosOffset + addOff);
                             }
                             if (bak.HasShadowColor)
@@ -1050,7 +1228,34 @@ namespace ParaPhotoStudio
                             if (bak.HasOutlineColor)
                             {
                                 Color oo = bak.OrigOutlineColor;
-                                m.SetColor("_OutlineColor", new Color(oo.r * outlineScale, oo.g * outlineScale, oo.b * outlineScale, oo.a));
+                                Color baseOut = new Color(oo.r * outlineScale, oo.g * outlineScale, oo.b * outlineScale, oo.a);
+                                if (OutlineColorMode > 0 && OutlineColorMode < OutlinePresetColors.Length && OutlineColorStrength > 0.01f)
+                                {
+                                    Color tgt = OutlinePresetColors[OutlineColorMode];
+                                    tgt.a = oo.a;
+                                    baseOut = Color.Lerp(baseOut, tgt, Mathf.Clamp01(OutlineColorStrength));
+                                }
+                                m.SetColor("_OutlineColor", baseOut);
+                            }
+                            if (bak.HasOutlineWidth)
+                            {
+                                float ws = Mathf.Clamp(OutlineWidthScale, 0f, 5.0f);
+                                float outW;
+                                if (ws <= 0.005f)
+                                {
+                                    outW = 0f;
+                                }
+                                else if (ws <= 1.0f)
+                                {
+                                    outW = bak.OrigOutlineWidth * ws;
+                                }
+                                else
+                                {
+                                    // 兼容细描边/去描边 MOD：超过 100% 时以原版基准宽度(0.50)保底平滑加粗，绝不因底值太细拉不动
+                                    float refW = Mathf.Max(bak.OrigOutlineWidth, 0.50f);
+                                    outW = bak.OrigOutlineWidth + (ws - 1.0f) * refW;
+                                }
+                                m.SetFloat("_OutlineWidth", outW);
                             }
 
                             if (firstBak == null) firstBak = bak;
@@ -1065,6 +1270,7 @@ namespace ParaPhotoStudio
                     PhotoStudioPlugin.LogBoth("[Lights] Character ToonSync ON! mats=" + touchedCount
                         + " origEm=" + firstBak.OrigEmissionColor.r.ToString("0.00")
                         + " origDir=" + firstBak.OrigDirectMult.ToString("0.00")
+                        + " origOutW=" + firstBak.OrigOutlineWidth.ToString("0.000")
                         + " origCel=(" + firstBak.OrigCelMid.ToString("0.00") + "," + firstBak.OrigCelSoft.ToString("0.00") + ")"
                         + " origRecvShd=" + firstBak.OrigReceiveShadow.ToString("0.00")
                         + " origPosOff=" + firstBak.OrigShadowPosOffset.ToString("0.00"));
@@ -1402,8 +1608,14 @@ namespace ParaPhotoStudio
         {
             _hasLockedAnchor = false;
             LockedAnchorName = "";
+            ToonShadowSoftness = 0.0f;
+            OutlineWidthScale = 1.0f;
+            OutlineColorMode = 0;
+            OutlineColorStrength = 0.85f;
+            FogEnabled = false;
             RestoreCharacterLightingSync();
             RestoreAmbientSettingsIfNeeded();
+            RestoreFogIfNeeded();
             RestoreSunStateIfNeeded();
             RestoreBuildingShellShadows();
             RestoreUrpMainShadowBoost();
@@ -1436,6 +1648,11 @@ namespace ParaPhotoStudio
     {
         private static void Postfix()
         {
+            if (PhotoStudioPlugin.CompareOriginalActive)
+            {
+                try { PhotoStudioLights.RestoreSunStateIfNeeded(); } catch { }
+                return;
+            }
             try { PhotoStudioLights.ApplyMainSunOverride(); }
             catch { }
         }
@@ -1447,6 +1664,20 @@ namespace ParaPhotoStudio
         private static void Postfix()
         {
             try { PhotoStudioLights.ApplyAmbientOverride(); }
+            catch { }
+            try { PhotoStudioLights.ApplyFogOverride(); }
+            catch { }
+        }
+    }
+
+    // UpdateFreeCamera 每帧都会覆写 RenderSettings.fogDensity，在此 Postfix 稳稳保持影棚 3D 氛围雾浓度
+    [HarmonyPatch(typeof(UpdateFreeCamera), "UpdateForPlayer")]
+    internal static class PpsFreeCameraFogPatch
+    {
+        private static void Postfix()
+        {
+            if (!PhotoStudioPlugin.InPhotoMode) return;
+            try { PhotoStudioLights.ApplyFogOverride(); }
             catch { }
         }
     }

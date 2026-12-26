@@ -77,6 +77,10 @@ if errorlevel 1 (
     echo [FAIL] Copy failed. Close Paralives and retry.
     exit /b 1
 )
+if exist "%~dp0tools\PoseScanner.html" (
+    if not exist "%GAME%\BepInEx\plugins\ParaPhotoStudio.data" mkdir "%GAME%\BepInEx\plugins\ParaPhotoStudio.data"
+    copy /y "%~dp0tools\PoseScanner.html" "%GAME%\BepInEx\plugins\ParaPhotoStudio.data\PoseScanner.html" >nul
+)
 
 echo [OK] ParaPhotoStudio.dll built and installed!
 exit /b 0

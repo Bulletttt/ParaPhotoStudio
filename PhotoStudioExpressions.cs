@@ -502,9 +502,15 @@ namespace ParaPhotoStudio
 
         public static void ResetCharacterExpression(ulong charGuid, CharacterVisual vis)
         {
+            ResetCharacterExpression(charGuid, vis, true);
+        }
+
+        public static void ResetCharacterExpression(ulong charGuid, CharacterVisual vis, bool evaluateNow)
+        {
             if (charGuid == 0UL) return;
             CharMotionState st = TryGetState(charGuid);
             if (st == null) return;
+            bool wasActive = st.ExprEnabled || st.ExprGuid != 0UL || st.ExprState != null || st.AppliedMask != null;
             st.ExprEnabled = false;
             st.ExprGuid = 0UL;
             st.ExprTime = 0.50f;
@@ -512,7 +518,64 @@ namespace ParaPhotoStudio
             st.IncludeHead = false;
             st.HasBodyHeadCache = false;
             st.Dirty = false;
-            if (vis != null) StopExpressionLayer(vis, st);
+            if (wasActive && vis != null) StopExpressionLayer(vis, st, evaluateNow);
+        }
+
+        public static CharMotionState CapturePoseMotionSnapshot(UIPhotoMode ui, CharacterVisual vis, ulong charGuid)
+        {
+            if (charGuid == 0UL) return null;
+            CharMotionState snap = new CharMotionState();
+            snap.BodyGuid = GetCurrentBodyGuid(ui, vis, charGuid);
+            snap.BodyTime = GetCurrentBodyTime(ui, vis, charGuid);
+            CharMotionState existing = TryGetState(charGuid);
+            if (existing != null)
+            {
+                snap.ExprEnabled = existing.ExprEnabled;
+                snap.IncludeHead = existing.IncludeHead;
+                snap.ExprGuid = existing.ExprGuid;
+                snap.ExprTime = existing.ExprTime;
+                snap.ExprWeight = existing.ExprWeight;
+            }
+            return snap;
+        }
+
+        public static void ApplyPoseBaseAnim(UIPhotoMode ui, ulong charGuid, CharacterVisual vis,
+            ulong bodyGuid, float bodyTime, bool exprOn, bool exprIncHead, ulong exprGuid, float exprTime, float exprWeight)
+        {
+            if (charGuid == 0UL || vis == null) return;
+            if (bodyGuid != 0UL)
+            {
+                SetBodyAnimation(ui, vis, charGuid, bodyGuid);
+                SetBodyTime(ui, vis, charGuid, bodyTime);
+            }
+            if (exprOn && exprGuid != 0UL)
+            {
+                SetExpressionIncludeHead(charGuid, exprIncHead);
+                SetExpressionAnimation(charGuid, exprGuid);
+                SetExpressionTime(charGuid, exprTime);
+                SetExpressionWeight(charGuid, exprWeight);
+            }
+            else
+            {
+                SetExpressionEnabled(charGuid, vis, false);
+            }
+        }
+
+        public static void ApplyPoseExpressionOnly(ulong charGuid, CharacterVisual vis,
+            bool exprOn, bool exprIncHead, ulong exprGuid, float exprTime, float exprWeight)
+        {
+            if (charGuid == 0UL || vis == null) return;
+            if (exprOn && exprGuid != 0UL)
+            {
+                SetExpressionIncludeHead(charGuid, exprIncHead);
+                SetExpressionAnimation(charGuid, exprGuid);
+                SetExpressionTime(charGuid, exprTime);
+                SetExpressionWeight(charGuid, exprWeight);
+            }
+            else
+            {
+                SetExpressionEnabled(charGuid, vis, false);
+            }
         }
 
         // 修复官方 UIPhotoMode.InitializeAnimatorFields 切人时不更新 CurrentAnimancerState 且共用同一个 AnimationTime 的原版 Bug！
@@ -862,6 +925,11 @@ namespace ParaPhotoStudio
 
         private static void StopExpressionLayer(CharacterVisual vis, CharMotionState st)
         {
+            StopExpressionLayer(vis, st, true);
+        }
+
+        private static void StopExpressionLayer(CharacterVisual vis, CharMotionState st, bool evaluateNow)
+        {
             try
             {
                 AnimancerComponent anim = GetAnimancer(vis);
@@ -874,8 +942,11 @@ namespace ParaPhotoStudio
                         layer2.Weight = 0f;
                     }
                     anim.Layers.SetMask(2, null);
-                    PhotoStudioLookAt.BeginFrameRestore();
-                    anim.Evaluate();
+                    if (evaluateNow)
+                    {
+                        PhotoStudioLookAt.BeginFrameRestore();
+                        anim.Evaluate();
+                    }
                 }
             }
             catch { }

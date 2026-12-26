@@ -17,7 +17,7 @@ namespace ParaPhotoStudio
         // 1) 环境光遮蔽 (HBAO) 与肤色暖调
         public static float HbaoIntensity = 0.80f;       // 0 ~ 2.5
         public static float HbaoRadius = 0.50f;          // 0.15 ~ 1.5m
-        public static float ColorBleedSat = 1.20f;       // 0 ~ 3.0
+        public static float ColorBleedSat = 0.00f;       // 0 ~ 3.0（默认关，仅需发丝/暗部赛璐璐透气感时手调）
         public static bool HbaoMultiBounce = true;
 
         // 2) 基础调色（电影暗部曲线：用 ShadowsMidtonesHighlights 温和概括暗部，用微量正 Lift 托底保持暗部透气不死黑）
@@ -65,6 +65,7 @@ namespace ParaPhotoStudio
         public static string ActiveGradeName = "默认";
         public static string LastError = "";
         public static int ShutterUltraScale = 1; // 快门单帧超清倍率（>1 时临时升至全分辨率最高档 HBAO，拍完瞬间还原）
+        public static bool SuppressBackdropBleedEffects = false; // 透明抠图瞬间临时关闭 Bloom/暗角/颗粒/景深，保留调色与 HBAO
 
         private static GameObject _volGo = null;
         private static Volume _vol = null;
@@ -80,6 +81,10 @@ namespace ParaPhotoStudio
         private static Vignette _vignette = null;
         private static FilmGrain _grain = null;
         private static DepthOfField _dof = null;
+        private static ChromaticAberration _chroma = null;
+        private static LensDistortion _lensDist = null;
+        private static ColorLookup _colorLookup = null;
+        private static bool _loggedLutDiag = false;
 
         // 角色深度写入修复（解决 Paralives 角色未写入 _CameraDepthTexture 导致景深把角色连同背景一起糊掉的问题）
         private static readonly FieldInfo FiCopyDepthMode = typeof(UniversalRenderer).GetField("m_CopyDepthMode", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -101,6 +106,7 @@ namespace ParaPhotoStudio
         public static void ResetSessionDiag()
         {
             _loggedDepthDiag = false;
+            _loggedLutDiag = false;
             LastError = "";
         }
 
@@ -110,7 +116,7 @@ namespace ParaPhotoStudio
             ActiveGradeName = "默认";
             HbaoIntensity = 0.80f;
             HbaoRadius = 0.50f;
-            ColorBleedSat = 1.20f;
+            ColorBleedSat = 0.00f;
             HbaoMultiBounce = true;
             UseAces = true;
             ShadowDepth = -0.22f;
@@ -164,7 +170,7 @@ namespace ParaPhotoStudio
                 ActiveGradeName = "伦勃朗";
                 HbaoIntensity = 0.65f;
                 HbaoRadius = 0.48f;
-                ColorBleedSat = 1.15f;
+                ColorBleedSat = 0.00f;
                 ShadowDepth = -0.18f;
                 BlackCrush = 0.012f;
                 Contrast = 8f;
@@ -188,7 +194,7 @@ namespace ParaPhotoStudio
                 ActiveGradeName = "落日暖调";
                 HbaoIntensity = 0.75f;
                 HbaoRadius = 0.52f;
-                ColorBleedSat = 1.45f;
+                ColorBleedSat = 0.00f;
                 ShadowDepth = -0.28f;
                 BlackCrush = 0.014f;
                 Contrast = 12f;
@@ -212,7 +218,7 @@ namespace ParaPhotoStudio
                 ActiveGradeName = "暗调青金";
                 HbaoIntensity = 0.80f;
                 HbaoRadius = 0.54f;
-                ColorBleedSat = 1.35f;
+                ColorBleedSat = 0.00f;
                 ShadowDepth = -0.06f;
                 BlackCrush = 0.012f;
                 Contrast = 14f;
@@ -236,7 +242,7 @@ namespace ParaPhotoStudio
                 ActiveGradeName = "冷绿逆光";
                 HbaoIntensity = 0.85f;
                 HbaoRadius = 0.55f;
-                ColorBleedSat = 1.30f;
+                ColorBleedSat = 0.00f;
                 ShadowDepth = 0.24f;
                 BlackCrush = 0.000f;
                 Contrast = 15f;
@@ -260,7 +266,7 @@ namespace ParaPhotoStudio
                 ActiveGradeName = "赛博霓虹";
                 HbaoIntensity = 0.80f;
                 HbaoRadius = 0.54f;
-                ColorBleedSat = 1.45f;
+                ColorBleedSat = 0.00f;
                 ShadowDepth = -0.30f;
                 BlackCrush = 0.016f;
                 Contrast = 12f;
@@ -597,7 +603,10 @@ namespace ParaPhotoStudio
 
         public static void UpdatePostFX(bool photoModeActive, Camera cam, CharacterVisual target)
         {
-            if (!photoModeActive || (!Enabled && !DofEnabled))
+            bool fxStyleOn = PhotoStudioFxFilters.StyleMode != 0
+                && PhotoStudioFxFilters.StyleIntensity > 0.01f;
+
+            if (!photoModeActive || (!Enabled && !DofEnabled && !fxStyleOn))
             {
                 if (_volGo != null) DestroyVolume();
                 else RestoreCharacterDepthWrite();
@@ -616,8 +625,18 @@ namespace ParaPhotoStudio
                 if (needDepthFix) EnsureCharacterDepthWrite(cam);
                 else RestoreCharacterDepthWrite();
 
+                if (PhotoStudioPlugin.CompareOriginalActive)
+                {
+                    _vol.weight = 0f;
+                    return;
+                }
+
                 _vol.weight = 1f;
                 _vol.priority = 9999f;
+
+                // 当玩家启用官方或第三方滤镜 MOD 时，按其实际使用的组件位掩码智能让位，
+                // 确保滤镜 MOD 100% 原味生效，同时继续保留我们的 HBAO、影棚景深与灯光！
+                int yieldMask = PhotoStudioFxFilters.ActiveOfficialYieldMask;
 
                 if (Enabled)
                 {
@@ -644,27 +663,36 @@ namespace ParaPhotoStudio
                             _hbao.multiBounceInfluence.Override(0.85f);
                             bool bleedOn = ColorBleedSat > 0.02f;
                             _hbao.EnableColorBleeding(bleedOn);
-                            _hbao.saturation.Override(Mathf.Clamp(ColorBleedSat, 0f, 3f));
+                            _hbao.saturation.Override(Mathf.Clamp(ColorBleedSat, 0f, 3.0f));
+                            // 保持较高 brightnessMask，让溢色主要作用于发丝/深暗部带来赛璐璐透气感，绝不把亮部皮肤和衣服染脏！
+                            float bMask = bleedOn ? Mathf.Lerp(0.94f, 0.56f, Mathf.Clamp01(ColorBleedSat / 3.0f)) : 1.0f;
+                            _hbao.brightnessMask.Override(bMask);
+                            _hbao.brightnessMaskRange.Override(new Vector2(0f, bleedOn ? 0.88f : 0.5f));
                         }
                     }
 
                     if (_tonemap != null)
                     {
-                        _tonemap.active = UseAces;
-                        _tonemap.mode.Override(UseAces ? TonemappingMode.ACES : TonemappingMode.None);
+                        bool allow = (yieldMask & 1024) == 0;
+                        _tonemap.active = allow && UseAces;
+                        if (_tonemap.active) _tonemap.mode.Override(TonemappingMode.ACES);
                     }
 
                     if (_colorAdj != null)
                     {
-                        _colorAdj.active = true;
-                        _colorAdj.postExposure.Override(PostExposure);
-                        _colorAdj.contrast.Override(Contrast);
-                        _colorAdj.saturation.Override(Saturation);
+                        bool allow = (yieldMask & 2) == 0;
+                        _colorAdj.active = allow;
+                        if (allow)
+                        {
+                            _colorAdj.postExposure.Override(PostExposure);
+                            _colorAdj.contrast.Override(Contrast);
+                            _colorAdj.saturation.Override(Saturation);
+                        }
                     }
 
                     if (_smh != null)
                     {
-                        bool smhOn = Mathf.Abs(ShadowDepth) > 0.005f;
+                        bool smhOn = (yieldMask & 16384) == 0 && Mathf.Abs(ShadowDepth) > 0.005f;
                         _smh.active = smhOn;
                         if (smhOn)
                         {
@@ -681,25 +709,34 @@ namespace ParaPhotoStudio
 
                     if (_lgg != null)
                     {
-                        _lgg.active = true;
-                        float l = Mathf.Clamp(BlackCrush, -0.08f, 0.08f);
-                        _lgg.lift.Override(new Vector4(1f, 1f, 1f, l));
-                        float sw = Mathf.Clamp(SkinWarmGamma, 0f, 0.30f);
-                        _lgg.gamma.Override(new Vector4(1f + sw * 0.45f, 1f + sw * 0.12f, 1f - sw * 0.12f, 0f));
-                        _lgg.gain.Override(new Vector4(1f, 1f, 1f, 0f));
+                        bool allow = (yieldMask & 32768) == 0;
+                        _lgg.active = allow;
+                        if (allow)
+                        {
+                            float l = Mathf.Clamp(BlackCrush, -0.08f, 0.08f);
+                            _lgg.lift.Override(new Vector4(1f, 1f, 1f, l));
+                            float sw = Mathf.Clamp(SkinWarmGamma, 0f, 0.30f);
+                            _lgg.gamma.Override(new Vector4(1f + sw * 0.45f, 1f + sw * 0.12f, 1f - sw * 0.12f, 0f));
+                            _lgg.gain.Override(new Vector4(1f, 1f, 1f, 0f));
+                        }
                     }
 
                     if (_wb != null)
                     {
-                        _wb.active = Mathf.Abs(Temperature) > 0.5f;
-                        _wb.temperature.Override(Temperature);
-                        _wb.tint.Override(0f);
+                        bool allow = (yieldMask & 2048) == 0;
+                        _wb.active = allow && Mathf.Abs(Temperature) > 0.5f;
+                        if (_wb.active)
+                        {
+                            _wb.temperature.Override(Temperature);
+                            _wb.tint.Override(0f);
+                        }
                     }
 
                     if (_split != null)
                     {
-                        _split.active = UseSplitToning;
-                        if (UseSplitToning)
+                        bool allow = (yieldMask & 512) == 0;
+                        _split.active = allow && UseSplitToning;
+                        if (_split.active)
                         {
                             _split.shadows.Override(ShadowTint);
                             _split.highlights.Override(HighlightTint);
@@ -709,27 +746,40 @@ namespace ParaPhotoStudio
 
                     if (_bloom != null)
                     {
-                        _bloom.active = BloomIntensity > 0.01f;
-                        _bloom.intensity.Override(Mathf.Clamp(BloomIntensity, 0f, 5f));
-                        _bloom.threshold.Override(Mathf.Clamp(BloomThreshold, 0.15f, 2f));
-                        _bloom.scatter.Override(Mathf.Clamp(BloomScatter, 0.25f, 0.98f));
-                        _bloom.highQualityFiltering.Override(true);
+                        bool allow = (yieldMask & 4) == 0;
+                        _bloom.active = allow && !SuppressBackdropBleedEffects && BloomIntensity > 0.01f;
+                        if (_bloom.active)
+                        {
+                            _bloom.intensity.Override(Mathf.Clamp(BloomIntensity, 0f, 5f));
+                            _bloom.threshold.Override(Mathf.Clamp(BloomThreshold, 0.15f, 2f));
+                            _bloom.scatter.Override(Mathf.Clamp(BloomScatter, 0.25f, 0.98f));
+                            _bloom.tint.Override(Color.white);
+                            _bloom.highQualityFiltering.Override(true);
+                        }
                     }
 
                     if (_vignette != null)
                     {
-                        _vignette.active = VignetteIntensity > 0.01f;
-                        _vignette.intensity.Override(Mathf.Clamp(VignetteIntensity, 0f, 0.85f));
-                        _vignette.smoothness.Override(Mathf.Clamp(VignetteSmoothness, 0.15f, 1f));
-                        _vignette.color.Override(Color.black);
+                        bool allow = (yieldMask & 1) == 0;
+                        _vignette.active = allow && !SuppressBackdropBleedEffects && VignetteIntensity > 0.01f;
+                        if (_vignette.active)
+                        {
+                            _vignette.intensity.Override(Mathf.Clamp(VignetteIntensity, 0f, 0.85f));
+                            _vignette.smoothness.Override(Mathf.Clamp(VignetteSmoothness, 0.15f, 1f));
+                            _vignette.color.Override(Color.black);
+                        }
                     }
 
                     if (_grain != null)
                     {
-                        _grain.active = FilmGrain > 0.01f;
-                        _grain.intensity.Override(FilmGrain);
-                        _grain.response.Override(0.85f);
-                        _grain.type.Override(FilmGrainLookup.Medium1);
+                        bool allow = (yieldMask & 128) == 0;
+                        _grain.active = allow && !SuppressBackdropBleedEffects && FilmGrain > 0.01f;
+                        if (_grain.active)
+                        {
+                            _grain.intensity.Override(FilmGrain);
+                            _grain.response.Override(0.85f);
+                            _grain.type.Override(FilmGrainLookup.Medium1);
+                        }
                     }
                 }
                 else
@@ -746,10 +796,24 @@ namespace ParaPhotoStudio
                     if (_grain != null) _grain.active = false;
                 }
 
+                // 叠加「风格滤镜」的原生 GPU 3D LUT 与物理光学漫射（关闭滤镜即刻 100% 无痕还原，绝不污染用户原有调色参数！）
+                if (_colorLookup != null) _colorLookup.active = false;
+                if (_chroma != null) _chroma.active = false;
+                if (_lensDist != null) _lensDist.active = false;
+                if (fxStyleOn)
+                {
+                    ApplyFxFilterPostLayer(
+                        PhotoStudioFxFilters.StyleMode,
+                        Mathf.Clamp01(PhotoStudioFxFilters.StyleIntensity),
+                        Mathf.Clamp(PhotoStudioFxFilters.BloomGlow, 0f, 2f),
+                        SuppressBackdropBleedEffects);
+                }
+
                 if (_dof != null)
                 {
-                    _dof.active = DofEnabled;
-                    if (DofEnabled)
+                    bool dofNow = DofEnabled && !SuppressBackdropBleedEffects;
+                    _dof.active = dofNow;
+                    if (dofNow)
                     {
                         CharacterVisual dofTarget = ResolveDofTarget(target);
                         float faceZ, backZ;
@@ -830,6 +894,172 @@ namespace ParaPhotoStudio
             _grain = _profile.Add<FilmGrain>(true);
             _dof = _profile.Add<DepthOfField>(true);
             _dof.active = false;
+            _chroma = _profile.Add<ChromaticAberration>(true);
+            _chroma.active = false;
+            _lensDist = _profile.Add<LensDistortion>(true);
+            _lensDist.active = false;
+            _colorLookup = _profile.Add<ColorLookup>(true);
+            _colorLookup.active = false;
+        }
+
+        private static void ApplyFxFilterPostLayer(int mode, float s, float bloomGlow, bool suppressBleed)
+        {
+            // 1) 绑定 URP 原生 3D LUT（纯 GPU UberPost 逐像素查找，零贴纸、零抠图溢边）
+            if (_colorLookup != null)
+            {
+                Texture2D lutTex = PhotoStudioFxFilters.GetOrBuildLutTexture(mode);
+                if (lutTex != null)
+                {
+                    _colorLookup.texture.Override(lutTex);
+                    _colorLookup.contribution.Override(s);
+                    bool valid = _colorLookup.ValidateLUT();
+                    _colorLookup.active = valid;
+                    if (!_loggedLutDiag)
+                    {
+                        _loggedLutDiag = true;
+                        PhotoStudioPlugin.LogBoth("[FxFilter] GPU 3D LUT mode=" + mode
+                            + " tex=" + lutTex.width + "x" + lutTex.height + " valid=" + valid);
+                    }
+                }
+            }
+
+            // 透明抠图瞬间保留 3D LUT 色彩一致，跳过会向透明边缘溢出的 Bloom / 色散 / 暗角 / 颗粒
+            // 1..6 为「日常调色（纯改色）」滤镜：只做干净 3D LUT 色彩映射，绝不强行叠加泛光或颗粒
+            if (suppressBleed || mode <= PhotoStudioFxFilters.EverydayCount) return;
+
+            float baseExp = Enabled ? PostExposure : 0f;
+            float baseCon = Enabled ? Contrast : 0f;
+            float baseSat = Enabled ? Saturation : 0f;
+            float baseBloomI = Enabled ? Mathf.Clamp(BloomIntensity, 0f, 5f) : 0f;
+            float baseBloomT = Enabled ? Mathf.Clamp(BloomThreshold, 0.15f, 2f) : 1.0f;
+            float baseBloomS = Enabled ? Mathf.Clamp(BloomScatter, 0.25f, 0.98f) : 0.65f;
+            float baseGrain = Enabled ? FilmGrain : 0f;
+            float baseVig = Enabled ? VignetteIntensity : 0f;
+
+            // 保证电影高光柔顺滚降，避免高强泛光把肤色或白衣烧成刺眼死白
+            if (_tonemap != null && !Enabled && (mode == 7 || mode == 10 || mode == 12))
+            {
+                _tonemap.active = true;
+                _tonemap.mode.Override(TonemappingMode.ACES);
+            }
+
+            if (mode == 7) // 流金暖光（真实物理高光暖金宽幅漫射 + 微抬通透曝光）
+            {
+                if (_colorAdj != null)
+                {
+                    _colorAdj.active = true;
+                    _colorAdj.postExposure.Override(Mathf.Clamp(baseExp + 0.14f * s, -2f, 2f));
+                    _colorAdj.contrast.Override(baseCon);
+                    _colorAdj.saturation.Override(baseSat);
+                }
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.46f - (bloomGlow - 1f) * 0.12f, 0.24f, 0.72f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 1.45f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.92f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.70f, 0.90f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(1.00f, 0.79f, 0.36f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+            }
+            else if (mode == 8) // 绯影留色（清冽银白高光微晕，突出纯红留色层次）
+            {
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.64f - (bloomGlow - 1f) * 0.10f, 0.38f, 0.85f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 0.42f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.95f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.66f, 0.78f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(0.98f, 0.97f, 1.00f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+            }
+            else if (mode == 9) // 银盐黑白（银盐高光透亮漫射 + 极细胶片银盐颗粒）
+            {
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.58f - (bloomGlow - 1f) * 0.10f, 0.34f, 0.82f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 0.58f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.95f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.68f, 0.84f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(0.96f, 0.98f, 1.00f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+                if (_grain != null)
+                {
+                    _grain.active = true;
+                    _grain.intensity.Override(Mathf.Clamp01(Mathf.Max(baseGrain, 0.14f * s)));
+                    _grain.response.Override(0.85f);
+                    _grain.type.Override(FilmGrainLookup.Thin1);
+                }
+            }
+            else if (mode == 10) // 白瓷柔光（Black Pro-Mist 1/4 物理级柔焦高光漫射）
+            {
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.48f - (bloomGlow - 1f) * 0.12f, 0.26f, 0.74f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 1.15f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.92f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.74f, 0.92f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(1.00f, 0.92f, 0.90f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+            }
+            else if (mode == 11) // 暮紫丝绒（丝绒暗角 + 冷兰微光）
+            {
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.60f - (bloomGlow - 1f) * 0.10f, 0.36f, 0.82f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 0.52f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.94f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.68f, 0.82f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(0.96f, 0.88f, 1.00f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+                if (_vignette != null)
+                {
+                    _vignette.active = true;
+                    _vignette.intensity.Override(Mathf.Max(baseVig, 0.24f * s));
+                    _vignette.smoothness.Override(0.70f);
+                    _vignette.color.Override(new Color(0.04f, 0.015f, 0.055f, 1f));
+                }
+            }
+            else if (mode == 12) // 夜色霓虹（真光学边缘 RGB 色散 + 轻微广角畸变 + 霓虹泛光 + 数码噪点）
+            {
+                if (_chroma != null)
+                {
+                    _chroma.active = true;
+                    _chroma.intensity.Override(Mathf.Clamp01(0.42f * s));
+                }
+                if (_lensDist != null)
+                {
+                    _lensDist.active = true;
+                    _lensDist.intensity.Override(-0.08f * s);
+                    _lensDist.scale.Override(1f + 0.025f * s);
+                }
+                if (_bloom != null && bloomGlow > 0.01f)
+                {
+                    float thr = Mathf.Clamp(0.54f - (bloomGlow - 1f) * 0.10f, 0.30f, 0.78f);
+                    _bloom.active = true;
+                    _bloom.intensity.Override(Mathf.Clamp(baseBloomI + 0.95f * s * bloomGlow, 0f, 5f));
+                    _bloom.threshold.Override(Mathf.Min(baseBloomT, Mathf.Lerp(0.92f, thr, s)));
+                    _bloom.scatter.Override(Mathf.Max(baseBloomS, Mathf.Lerp(0.68f, 0.84f, s)));
+                    _bloom.tint.Override(Color.Lerp(Color.white, new Color(0.92f, 0.90f, 1.00f, 1f), s));
+                    _bloom.highQualityFiltering.Override(true);
+                }
+                if (_grain != null)
+                {
+                    _grain.active = true;
+                    _grain.intensity.Override(Mathf.Clamp01(Mathf.Max(baseGrain, 0.22f * s)));
+                    _grain.response.Override(0.82f);
+                    _grain.type.Override(FilmGrainLookup.Medium2);
+                }
+            }
         }
 
         public static void DestroyVolume()
@@ -839,6 +1069,18 @@ namespace ParaPhotoStudio
             RestoreCharacterDepthWrite();
             if (_profile != null)
             {
+                try
+                {
+                    if (_profile.components != null)
+                    {
+                        for (int i = 0; i < _profile.components.Count; i++)
+                        {
+                            if (_profile.components[i] != null)
+                                UnityEngine.Object.Destroy(_profile.components[i]);
+                        }
+                    }
+                }
+                catch { }
                 try { UnityEngine.Object.Destroy(_profile); } catch { }
                 _profile = null;
             }
@@ -859,6 +1101,9 @@ namespace ParaPhotoStudio
             _vignette = null;
             _grain = null;
             _dof = null;
+            _chroma = null;
+            _lensDist = null;
+            _colorLookup = null;
         }
     }
 }
